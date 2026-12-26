@@ -1,0 +1,118 @@
+name: Compare
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        type: choice
+        options: [split_digits, split_cifar100]
+        default: split_cifar100
+      seeds:
+        description: JSON list
+        default: "[0,1,2,3,4]"
+      methods:
+        description: 'JSON list from "er", "total"'
+        default: '["er","total"]'
+      split:
+        description: 'val for tuning, test for the final comparison'
+        type: choice
+        options: [test, val]
+        default: test
+      er_args:
+        description: 'extra ER flags, e.g. --er-lr 0.03'
+        default: ''
+      total_args:
+        description: 'extra Skill Memory flags, e.g. --epochs 20 --lr 0.03'
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  BENCHMARK: ${{ inputs.benchmark || 'split_digits' }}
+  # digits has only 1330 training samples, so it gets a smaller budget
+  MEMORY: ${{ (inputs.benchmark || 'split_digits') == 'split_digits' && '200' || '2000' }}
+  SEEDS: ${{ inputs.seeds || '[0,1,2,3,4]' }}
+  METHODS: ${{ inputs.methods || '["er","total"]' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ".[dev,digits]"
+      - run: pytest -q
+      - if: env.BENCHMARK == 'split_cifar100'
+        uses: actions/cache@v4
+        with: {path: data, key: cifar100-v1}
+      - if: env.BENCHMARK == 'split_cifar100'
+        run: python -c "from skill_memory.data import load; load('split_cifar100', download=True)"
+
+  run:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        method: ${{ fromJSON(inputs.methods || '["er","total"]') }}
+        seed: ${{ fromJSON(inputs.seeds || '[0,1,2,3,4]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ".[digits]"
+      - if: env.BENCHMARK == 'split_cifar100'
+        uses: actions/cache@v4
+        with: {path: data, key: cifar100-v1}
+      - name: Run
+        timeout-minutes: 340   # leaves time to upload partial results
+        env:
+          METHOD: ${{ matrix.method }}
+          SEED: ${{ matrix.seed }}
+          SPLIT: ${{ inputs.split || 'test' }}
+          ER_ARGS: ${{ inputs.er_args }}
+          TOTAL_ARGS: ${{ inputs.total_args }}
+        run: |
+          case "$METHOD" in
+            er)    args="--method er $ER_ARGS" ;;
+            total) args="--retention total $TOTAL_ARGS" ;;
+            *) echo "unknown method $METHOD"; exit 1 ;;
+          esac
+          python -m skill_memory $args --benchmark "$BENCHMARK" --memory "$MEMORY" \
+            --seeds "$SEED" --split "$SPLIT" --download --out results
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-${{ matrix.method }}-${{ matrix.seed }}
+          path: results/run_*.csv
+          retention-days: 7
+
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install .
+      - uses: actions/download-artifact@v4
+        with: {pattern: run-*, path: results, merge-multiple: true}
+      - name: Merge and check that every run finished
+        run: |
+          expected=$(python -c "import json,os; print(len(json.loads(os.environ['SEEDS'])) * len(json.loads(os.environ['METHODS'])))")
+          status=0
+          python -m skill_memory.report results --out comparison --expect-runs "$expected" || status=$?
+          [ -f comparison/summary.md ] && cat comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparison-${{ env.BENCHMARK }}-${{ github.run_number }}
+          path: comparison/
+          retention-days: 90
