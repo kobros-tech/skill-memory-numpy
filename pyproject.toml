@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skill-memory"
-version = "0.3.0"
+version = "0.3.1"
 description = "Small NumPy-only continual learning package: Skill Memory, ER baseline, split benchmarks"
 readme = "README.md"
 requires-python = ">=3.10"

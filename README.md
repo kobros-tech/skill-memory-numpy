@@ -37,9 +37,20 @@ artifact, `comparison-<benchmark>-<run number>`:
 - `results.csv`: accuracy per task after each experience, for every run
 - `summary.csv`, `summary.md`: mean and std over complete runs
 
-A push runs the small digits benchmark. For CIFAR-100, start the workflow by
-hand (Actions, "Compare", Run workflow) and choose `split_cifar100`. Its
-duration on GitHub runners has not been measured.
+A push runs ER and Skill Memory on the real CIFAR-100 dataset with 5 seeds
+(10 jobs). The first job downloads it and checks its size. To spend less, start
+the workflow by hand (Actions, "Compare", Run workflow) with seeds `[0]`.
+`split_digits` is a quick plumbing check, chosen the same way. The duration on
+GitHub runners has not been measured; each job is capped at 6 hours.
+
+To analyse, download the artifact and open `notebooks/analyze_comparison.ipynb`.
+The same steps work without CI:
+
+```bash
+python -m skill_memory --benchmark split_cifar100 --download --method er --seeds 0 1 2
+python -m skill_memory --benchmark split_cifar100 --seeds 0 1 2
+python -m skill_memory.report results --out comparison
+```
 
 ## Tune first, on validation data
 

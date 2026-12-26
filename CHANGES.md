@@ -1,3 +1,8 @@
+# 0.3.1
+
+- A push now runs the comparison on CIFAR-100, not digits, and checks the
+  dataset size. The pull_request trigger is removed to avoid duplicate runs.
+
 # 0.3.0
 
 - Memory is always bounded. `total` is the default; `per_chunk` is removed, so

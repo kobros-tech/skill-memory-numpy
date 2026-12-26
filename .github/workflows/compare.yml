@@ -2,12 +2,11 @@ name: Compare
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
     inputs:
       benchmark:
         type: choice
-        options: [split_digits, split_cifar100]
+        options: [split_cifar100, split_digits]
         default: split_cifar100
       seeds:
         description: JSON list
@@ -31,9 +30,9 @@ permissions:
   contents: read
 
 env:
-  BENCHMARK: ${{ inputs.benchmark || 'split_digits' }}
+  BENCHMARK: ${{ inputs.benchmark || 'split_cifar100' }}
   # digits has only 1330 training samples, so it gets a smaller budget
-  MEMORY: ${{ (inputs.benchmark || 'split_digits') == 'split_digits' && '200' || '2000' }}
+  MEMORY: ${{ (inputs.benchmark || 'split_cifar100') == 'split_digits' && '200' || '2000' }}
   SEEDS: ${{ inputs.seeds || '[0,1,2,3,4]' }}
   METHODS: ${{ inputs.methods || '["er","total"]' }}
 
@@ -50,7 +49,14 @@ jobs:
         uses: actions/cache@v4
         with: {path: data, key: cifar100-v1}
       - if: env.BENCHMARK == 'split_cifar100'
-        run: python -c "from skill_memory.data import load; load('split_cifar100', download=True)"
+        run: |
+          python - <<'PY'
+          from skill_memory.data import load
+          bm = load('split_cifar100', download=True)  # official archive, MD5 checked
+          assert len(bm.x_train) == 50000 and len(bm.x_test) == 10000 and bm.num_classes == 100, \
+              'this is not the full CIFAR-100 dataset'
+          print('CIFAR-100:', bm.x_train.shape, bm.x_test.shape)
+          PY
 
   run:
     needs: prepare
