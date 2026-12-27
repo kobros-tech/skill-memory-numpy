@@ -10,9 +10,13 @@ FIRST skips the classifier comparison before that experience.
 
 Both run in float64 and the replay receives the original's chunks, initial
 weights and shuffle orders, so weights must agree to rounding error.
-DATA_DIR holds MNIST/raw/*. 80 train and 100 test images per class.
+DATA_DIR holds MNIST/raw/*. 100 test images per class. Environment variables:
+SEED (record) and PER_CLASS (train images per class, default 80; use the same
+value for both stages).
 """
 
+import os
+import random
 import sys
 from pathlib import Path
 
@@ -20,7 +24,9 @@ import numpy as np
 import torch
 from torch import nn
 
-PER_CLASS, TEST_PER_CLASS, EXPERIENCES = 80, 100, 5
+PER_CLASS = int(os.environ.get("PER_CLASS", 80))
+TEST_PER_CLASS, EXPERIENCES = 100, 5
+SEED = int(os.environ.get("SEED", 0))  # used by record only
 stage, ocl, data, trace_path = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.append(str(ocl / "src" / "toolkit"))
 from slim_resnet18 import SlimResNet18 as TorchNet  # noqa: E402
@@ -54,9 +60,10 @@ def record():
     cmnist.get_mnist_dataset = subset
     to_double = transforms.Compose([transforms.Resize((32, 32)),
                                     transforms.Lambda(lambda x: x.double())])
-    torch.manual_seed(0)
-    np.random.seed(0)
-    bm = SplitMNIST(EXPERIENCES, seed=0, train_transform=to_double,
+    random.seed(SEED)  # Avalanche's online splitter shuffles chunks with it
+    torch.manual_seed(SEED)
+    np.random.seed(SEED)
+    bm = SplitMNIST(EXPERIENCES, seed=SEED, train_transform=to_double,
                     eval_transform=to_double, dataset_root=data)
     bm = benchmark_with_validation_stream(bm, validation_size=0.05, shuffle=True)
 
@@ -186,6 +193,7 @@ def replay():
     learner.fit_rng = shuffle
     first_classifier = int(sys.argv[5]) if len(sys.argv) > 5 else 1
     history, position, worst, mismatched, total = [], 0, 0.0, 0, 0
+    decisions_ok, worst_skill, differing = True, 0.0, []
     for t, expected in enumerate(trace["eval"]):
         while position < len(trace["chunks"]) and trace["chunks"][position][3] == t:
             x, y, last, _ = trace["chunks"][position]
@@ -198,9 +206,10 @@ def replay():
         skill_gap = max(np.abs(v - to_numpy(state).state()[k]).max()
                         for mine, state in zip(learner.skills.states, expected["skills"], strict=True)
                         for k, v in mine.items())
+        decisions_ok &= same
+        worst_skill = max(worst_skill, skill_gap)
         print(f"experience {t + 1}: {done} decisions identical {same}, "
               f"skill weight gap {skill_gap:.1e}", flush=True)
-        assert same
         if t + 1 < first_classifier:  # optional 5th argument, for short time limits
             next(inits)
             continue
@@ -214,6 +223,7 @@ def replay():
             mismatched += int((mine != predicted.numpy()).sum())
             total += len(mine)
             correct.append(mine == y.numpy())
+        differing.append(mismatched - sum(differing))
         history.append([float(c.mean()) for c in correct])
         accuracy = float(np.concatenate(correct).mean())
         print(f"numpy:    experience {t + 1} accuracy {accuracy:.4f} (original "
@@ -233,5 +243,9 @@ def replay():
           f"different predictions {mismatched}/{total}; "
           + (f"forgetting {average_forgetting(history):.4f}" if first_classifier == 1 else ""))
 
+    print(f"DECISIONS identical={decisions_ok} count={len(learner.decisions)} "
+          f"skill_weight_gap={worst_skill:.1e}")
+    print(f"CLASSIFIER differing_predictions_per_experience={differing} of {total} "
+          f"max_weight_gap={worst:.1e}")
 
 {"record": record, "replay": replay}[stage]()

@@ -47,6 +47,19 @@ because the chunk shuffle is not fully seeded.
 
 **Independent runs** (`compare_mnist.py`, MLP, 8 seeds): see `CHANGES.md`.
 
+**Five seeds** (`SEED=0..4 PER_CLASS=40`, half the training data of the runs
+above):
+
+| seed | decisions | identical | skill weight gap | differing predictions | classifier weight gap |
+|---|---|---|---|---|---|
+| 0 | 79 | yes | 1.4e-13 | 0 / 3000 | 3.7e-10 |
+| 1 | 79 | yes | 9.5e-14 | 0 / 3000 | 2.1e-10 |
+| 2 | 80 | yes | 2.7e-13 | 0 / 3000 | 1.3e-09 |
+| 3 | 80 | yes | 1.5e-13 | 0 / 3000 | 8.9e-12 |
+| 4 | 80 | yes | 3.7e-13 | 0 / 3000 | 3.7e-11 |
+
+These do not undo run 2 above: longer training gives a ReLU tie more chances.
+
 ## Not ported
 
 Avalanche integration, evaluation routing (`probe`, `oracle`, `class_oracle`),
@@ -67,7 +80,9 @@ routing, `IncrementalClassifier` skills. None is active in the survey's runs.
 
 ## Limits
 
-- Nothing here was run on CIFAR-100.
+- CIFAR-100 has no lockstep test. The 5-seed CI run of this package is close to
+  the survey's published numbers (see `CHANGES.md`), which is not a proof of
+  step-by-step equality.
 - Main's other changes since `b79fceb` (its evaluator, plugin and probing code)
   were not ported or tested.
 - Matching the original does not make `per_chunk` a fair comparison with ER.

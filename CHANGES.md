@@ -1,3 +1,15 @@
+# 0.4.2: CIFAR-100 result and second review
+
+- CI method `original` renamed to `per_chunk_no_skills`; step limit 350 minutes.
+- README no longer calls `total` the default.
+- CIFAR-100 (v0.4.1, 5 seeds, artifact code `f984bba`): accuracy / forgetting
+  33.1% / 11.1% keeping all 47,500 samples, ER 28.4% / 37.7% keeping 2,000.
+  Close to the survey's 32.3% / 11.4% and 28.3% / 37.5%. This replaces the
+  "not checked: CIFAR-100" notes below.
+- Lockstep repeated over seeds 0-4: see `audit/REVIEW_RESPONSE.md`.
+- `audit/match_original.py` takes `SEED` and `PER_CLASS`, seeds Python's
+  `random` too, and reports decision and classifier parity separately.
+
 # 0.4.1: external review
 
 - Probe accuracy is float32 as in the original, so threshold ties match.

@@ -37,11 +37,21 @@ python -m skill_memory.report results --out comparison --expect-runs 10
 
 ## Compare in CI
 
-A push runs `er` and `original` on CIFAR-100 with 5 seeds and uploads one
-artifact with `results.csv`, `summary.csv` and `summary.md`. `original` runs
-with `--no-skills` (identical predictions). Jobs are capped at 340 minutes;
-`original` is estimated to need about 5 hours, which is close to that cap.
+A push runs `er` and `per_chunk_no_skills` on CIFAR-100 with 5 seeds and uploads
+one artifact with `results.csv`, `summary.csv` and `summary.md`. Both run this
+NumPy package (the PyTorch comparisons are the scripts in `audit/`).
+`per_chunk_no_skills` skips the skill snapshots, which never change predictions.
 Plot the artifact with `notebooks/analyze_comparison.ipynb`.
+
+## CIFAR-100 results (v0.4.1, 5 seeds)
+
+| method | samples kept | accuracy | forgetting |
+|---|---|---|---|
+| `per_chunk_no_skills` | 47,500 | 33.06 +/- 1.08% | 11.11 +/- 1.72% |
+| `er` | 2,000 | 28.44 +/- 2.55% | 37.73 +/- 1.86% |
+
+`ocl_survey` reported 32.25% / 11.4% and 28.25% / 37.5%. This is **not** an
+equal-memory comparison, and no skills take part in it.
 
 ## Use from Python
 
@@ -67,7 +77,8 @@ learner.model.save("model.npz")
 
 | setting | values | meaning |
 |---|---|---|
-| `retention` | `total` (default) | fixed budget of `total` samples, comparable with ER |
+| `retention` | `per_chunk` (default) | up to `per_class` samples per class from every chunk; keeps everything when chunks are no larger than `per_class` (10 and 20 by default) |
+| | `total` | fixed budget of `total` samples, comparable with ER |
 | | `per_class` | at most `per_class` samples per class |
 | `use_skills` | `True` (default) / `False` | skill snapshots on or off; predictions are identical |
 
@@ -82,6 +93,6 @@ compare methods inside this package, not seed by seed with old runs.
 
 ## Speed
 
-CPU only. Extrapolated from step timings on one 2.1 GHz Xeon core, a CIFAR-100
-seed with default settings takes about 70 min for ER and 45 min for Skill
-Memory. More classifier epochs add to the latter.
+CPU only. In the 5-seed CIFAR-100 run on GitHub runners an ER job took about
+61 minutes on average and a `per_chunk_no_skills` job about 4 h 15 min (slowest
+5 h 22 min). The job step is capped at 350 minutes, so a slow runner can time out.

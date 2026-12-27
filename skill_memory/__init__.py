@@ -1,6 +1,6 @@
 """Skill Memory: continual learning in plain NumPy."""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 from .learner import ERLearner, SkillMemoryLearner
 from .nn import MLP, SlimResNet18

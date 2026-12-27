@@ -12,8 +12,8 @@ on:
         description: JSON list
         default: "[0,1,2,3,4]"
       methods:
-        description: 'JSON list from "er", "total", "original"'
-        default: '["er","original"]'
+        description: 'JSON list from "er", "total", "per_chunk_no_skills"'
+        default: '["er","per_chunk_no_skills"]'
       split:
         description: 'val for tuning, test for the final comparison'
         type: choice
@@ -34,7 +34,7 @@ env:
   # digits has only 1330 training samples, so it gets a smaller budget
   MEMORY: ${{ (inputs.benchmark || 'split_cifar100') == 'split_digits' && '200' || '2000' }}
   SEEDS: ${{ inputs.seeds || '[0,1,2,3,4]' }}
-  METHODS: ${{ inputs.methods || '["er","original"]' }}
+  METHODS: ${{ inputs.methods || '["er","per_chunk_no_skills"]' }}
 
 jobs:
   prepare:
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: ${{ fromJSON(inputs.methods || '["er","original"]') }}
+        method: ${{ fromJSON(inputs.methods || '["er","per_chunk_no_skills"]') }}
         seed: ${{ fromJSON(inputs.seeds || '[0,1,2,3,4]') }}
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache@v4
         with: {path: data, key: cifar100-v1}
       - name: Run
-        timeout-minutes: 340   # leaves time to upload partial results
+        timeout-minutes: 350   # leaves time to upload partial results
         env:
           METHOD: ${{ matrix.method }}
           SEED: ${{ matrix.seed }}
@@ -88,7 +88,7 @@ jobs:
             er)    args="--method er $ER_ARGS" ;;
             total) args="--retention total $TOTAL_ARGS" ;;
             # skills never change predictions, so skipping them saves time
-            original) args="--retention per_chunk --no-skills" ;;
+            per_chunk_no_skills) args="--retention per_chunk --no-skills" ;;
             *) echo "unknown method $METHOD"; exit 1 ;;
           esac
           python -m skill_memory $args --benchmark "$BENCHMARK" --memory "$MEMORY" \
