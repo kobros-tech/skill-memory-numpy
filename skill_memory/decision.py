@@ -1,4 +1,12 @@
-"""REUSE-or-SCRATCH rule, ported unchanged from skill-memory 0.1.4."""
+# Copyright (c) 2026 Mohamed Alkobrosli
+# SPDX-License-Identifier: MIT
+
+"""The REUSE-or-SCRATCH rule.
+
+A skill is reused only if it stays accurate on its old classes and ranks, ahead
+of the largest gap, on both new-class score and accuracy. Skills that all tie
+have no gap, so the rule then picks none.
+"""
 
 
 def _strongest(results, key, floor):
@@ -11,7 +19,7 @@ def _strongest(results, key, floor):
     split = max(range(len(gaps)), key=gaps.__getitem__)
     if gaps[split] <= 0:
         return set()
-    return {r["skill"] for r in ranked[:split + 1] if r[key] > floor}
+    return {r["skill"] for r in ranked[: split + 1] if r[key] > floor}
 
 
 def find_best_skill(results, forgetting_margin=0.05, score_floor=0.9):
@@ -19,9 +27,12 @@ def find_best_skill(results, forgetting_margin=0.05, score_floor=0.9):
     if not safe:
         return None
     chance = max(r["chance"] for r in safe)
-    both = (_strongest(safe, "new_score", chance if score_floor is None else score_floor)
-            & _strongest(safe, "new_accuracy", chance))
+    both = _strongest(
+        safe, "new_score", chance if score_floor is None else score_floor
+    ) & _strongest(safe, "new_accuracy", chance)
     if not both:
         return None
-    return max((r for r in safe if r["skill"] in both),
-               key=lambda r: (r["new_score"], r["new_accuracy"]))
+    return max(
+        (r for r in safe if r["skill"] in both),
+        key=lambda r: (r["new_score"], r["new_accuracy"]),
+    )

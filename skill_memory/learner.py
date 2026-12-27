@@ -1,114 +1,220 @@
-"""The two learners. Both expose learn_chunk / end_experience / consolidate / predict."""
+# Copyright (c) 2026 Mohamed Alkobrosli
+# SPDX-License-Identifier: MIT
+
+"""The strategies: Skill Memory and an experience-replay (ER) baseline.
+
+Both own their memory and learning policy, and reach models only through
+``skill_memory.interface``. Inputs are raw samples everywhere: ``augment`` and
+``preprocess`` turn them into model inputs.
+"""
 
 from __future__ import annotations
 
-import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
 from .decision import find_best_skill
-from .memory import SampleMemory, SkillMemory
-from .nn import DTYPE, cross_entropy
+from .errors import CapacityError
+from .interface import Model, ModelFactory, copy_state, scores
+from .memory import SampleMemory, SkillMemory, positive_int
+
+Augment = Callable[[np.ndarray, np.random.Generator], np.ndarray]
+Preprocess = Callable[[np.ndarray], np.ndarray]
 
 
-def _identity(x, rng):
-    return x.astype(DTYPE)
+class _Rehearsal:
+    """Input validation, preprocessing and prediction shared by the strategies."""
+
+    num_classes: int
+    sample_shape: tuple[int, ...] | None = None
+
+    def __init__(self, augment: Augment | None, preprocess: Preprocess | None):
+        if augment is not None and preprocess is None:
+            raise ValueError(
+                "augment needs preprocess, which predict applies instead of augment "
+                "(pass preprocess=lambda x: x if none is needed)"
+            )
+        self._augment = augment
+        self._preprocess = preprocess
+        self.seen_classes: set[int] = set()
+        self.samples_seen = 0
+
+    def _train_inputs(self, x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        if self._augment is not None:
+            return self._augment(x, rng)
+        return x if self._preprocess is None else self._preprocess(x)
+
+    def _check_x(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x)
+        if x.ndim < 1:
+            raise ValueError("x must have a leading sample dimension")
+        if np.issubdtype(x.dtype, np.inexact) and not np.isfinite(x).all():
+            raise ValueError("x contains NaN or infinity")
+        if self.sample_shape is not None and x.shape[1:] != self.sample_shape:
+            raise ValueError(
+                f"samples have shape {x.shape[1:]}, expected {self.sample_shape}"
+            )
+        return x
+
+    def _check_batch(self, x, y) -> tuple[np.ndarray, np.ndarray]:
+        x, y = self._check_x(x), np.asarray(y)
+        if y.ndim != 1 or len(x) == 0 or len(x) != len(y):
+            raise ValueError("x and y must be non-empty and of equal length")
+        if (
+            not np.issubdtype(y.dtype, np.integer)
+            or y.min() < 0
+            or y.max() >= self.num_classes
+        ):
+            raise ValueError(f"labels must be integers in [0, {self.num_classes})")
+        return x, y
+
+    def _classifier(self) -> Model:
+        raise NotImplementedError
+
+    def predict(self, x) -> np.ndarray:
+        """Class ids for raw inputs, chosen among the classes seen so far."""
+        if not self.seen_classes:
+            raise RuntimeError("nothing learned yet")
+        x = self._check_x(x)
+        if not len(x):
+            return np.empty(0, np.int64)
+        model = self._classifier()
+        inputs = x if self._preprocess is None else self._preprocess(x)
+        seen = np.array(sorted(self.seen_classes))
+        return seen[scores(model, inputs)[:, seen].argmax(1)]
 
 
-def _streams(seed, n):
-    return [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(n)]
-
-
-def _check(x, y, num_classes):
-    x, y = np.asarray(x), np.asarray(y)
-    if len(x) == 0 or len(x) != len(y) or y.ndim != 1:
-        raise ValueError("x and y must be non-empty and of equal length")
-    if not np.issubdtype(y.dtype, np.integer) or y.min() < 0 or y.max() >= num_classes:
-        raise ValueError(f"labels must be integers in [0, {num_classes})")
-    return x, y
-
-
-class SkillMemoryLearner:
+class SkillMemoryLearner(_Rehearsal):
     """Skill Memory with a separately retrained classifier.
 
-    Two independent parts, exactly as in 0.1.4:
+    Two independent parts:
 
-    * skills: one weight snapshot per class (or per REUSE group). Bookkeeping
-      only. They do NOT take part in `predict`.
-    * classifier: a fresh model trained from scratch on the sample memory each
-      time it is needed. It produces every prediction.
+    * skills: one model state per class, or per REUSE group. Each new class is
+      either assigned to an existing skill or trained from the initial state.
+      Skills do NOT take part in ``predict``.
+    * classifier: a fresh model trained from scratch on the sample memory when a
+      prediction is needed. It produces every prediction.
 
-    `use_skills=False` drops the first part. Predictions are bit-identical.
+    ``use_skills=False`` drops the first part. Predictions are bit-identical.
+
+    Args:
+        model_factory: ``rng -> Model``, used for the classifier.
+        skill_model_factory: ``rng -> Model`` for skills, if they need other
+            settings (such as a learning rate). Defaults to ``model_factory``.
+        retention, per_class, total: see ``SampleMemory``.
+        augment: ``(x, rng) -> model inputs``, used for training.
+        preprocess: ``x -> model inputs``, used for prediction. Required with
+            ``augment``; used for training too when there is no ``augment``.
     """
 
-    def __init__(self, model_factory, *, retention="per_chunk", per_class=20, total=2000,
-                 use_skills=True, max_skills=200, skill_lr=0.1, skill_epochs=1,
-                 forgetting_margin=0.05, score_floor=0.9, probe_size=320,
-                 max_safety_candidates=5, reuse_is_mutable=True, lr=0.0598728574654861, epochs=3,
-                 batch_size=10, augment=None, seed=0):
-        if epochs < 1 or batch_size < 1:
-            raise ValueError("epochs and batch_size must be positive")
-        if max_safety_candidates is not None and max_safety_candidates < 1:
-            raise ValueError("max_safety_candidates must be positive or None")
-        self.mutable = reuse_is_mutable
-        self.model_factory = model_factory
-        self.augment = augment or _identity
-        self.use_skills = use_skills
-        self.lr, self.epochs, self.batch_size = lr, epochs, batch_size
-        self.skill_lr, self.skill_epochs = skill_lr, skill_epochs
+    def __init__(
+        self,
+        model_factory: ModelFactory,
+        *,
+        skill_model_factory: ModelFactory | None = None,
+        retention: str = "total",
+        per_class: int = 20,
+        total: int = 2000,
+        use_skills: bool = True,
+        max_skills: int = 200,
+        skill_epochs: int = 1,
+        forgetting_margin: float = 0.05,
+        score_floor: float | None = 0.9,
+        probe_size: int = 320,
+        max_safety_candidates: int | None = 5,
+        reuse_is_mutable: bool = True,
+        epochs: int = 3,
+        batch_size: int = 10,
+        augment: Augment | None = None,
+        preprocess: Preprocess | None = None,
+        seed: int | None = 0,
+    ):
+        super().__init__(augment, preprocess)
+        self.epochs = positive_int("epochs", epochs)
+        self.batch_size = positive_int("batch_size", batch_size)
+        self.skill_epochs = positive_int("skill_epochs", skill_epochs)
+        self.probe_size = positive_int("probe_size", probe_size)
+        if max_safety_candidates is not None:
+            positive_int("max_safety_candidates", max_safety_candidates)
+        if not 0 <= forgetting_margin <= 1:
+            raise ValueError("forgetting_margin must be in [0, 1]")
+        if score_floor is not None and not 0 <= score_floor <= 1:
+            raise ValueError("score_floor must be in [0, 1] or None")
+        self.max_candidates = max_safety_candidates
         self.margin, self.floor = forgetting_margin, score_floor
-        self.probe_size, self.max_candidates = probe_size, max_safety_candidates
+        self.mutable = reuse_is_mutable
+        self.use_skills = use_skills
+        self.model_factory = model_factory
+
         # Separate random streams: skill work can never change the classifier.
-        self.skill_rng, self.fit_rng, init, self.memory_rng = _streams(seed, 4)
-        self.init_seed = int(init.integers(2**31))
+        skill, fit, init = np.random.SeedSequence(seed).spawn(3)
+        self.skill_rng = np.random.default_rng(skill)
+        self._fit_seed = int(np.random.default_rng(fit).integers(2**63))
+        init_seed = int(np.random.default_rng(init).integers(2**31))
+
         self.memory = SampleMemory(retention, per_class, total, seed)
-        # The original stores each retained image already augmented, once.
-        # Bounded modes store raw images and augment at every use.
-        self.frozen = retention == "per_chunk"
         self.skills = SkillMemory(max_skills)
         self.completed_classes: set[int] = set()
         self.current_classes: set[int] = set()
         self.decisions: list[tuple[int, str, int]] = []
-        self.num_classes = model_factory(np.random.default_rng(0)).num_classes
-        self.samples_seen = 0
-        self.model = None
-        if use_skills:
-            self.worker = model_factory(np.random.default_rng(self.init_seed))
-            self.initial_state = self.worker.state()
+        self.model: Model | None = None
+
+        factory = skill_model_factory or model_factory
+        self._worker = factory(np.random.default_rng(init_seed))
+        self.num_classes = self._worker.num_classes
+        self._initial_state = copy_state(self._worker.get_state())
 
     # -- training -----------------------------------------------------------
 
-    def learn_chunk(self, x, y):
-        """Consume one online mini-batch of raw samples."""
-        x, y = _check(x, y, self.num_classes)
+    def learn_chunk(self, x, y) -> None:
+        """Consume one online mini-batch of raw samples.
+
+        All or nothing: if this raises, the learner is left as it was.
+        """
+        x, y = self._check_batch(x, y)
+        classes = [int(c) for c in np.unique(y)]
+        self.memory.check_room(set(classes))
+        saved = (
+            self.memory.snapshot(),
+            self.skills.snapshot(),
+            self.skill_rng.bit_generator.state,
+            len(self.decisions),
+        )
+        try:
+            for c in classes:
+                xc = x[y == c]
+                if self.use_skills:
+                    self._skill_step(c, xc)
+                self.memory.add(xc, c)
+        except BaseException:
+            memory, skills, rng_state, n_decisions = saved
+            self.memory.restore(memory)
+            self.skills.restore(skills)
+            self.skill_rng.bit_generator.state = rng_state
+            del self.decisions[n_decisions:]
+            raise
+        self.sample_shape = x.shape[1:]
         self.samples_seen += len(y)
+        self.seen_classes.update(classes)
+        self.current_classes.update(classes)
         self.model = None
-        for c in map(int, np.unique(y)):
-            xc = x[y == c]
-            self.current_classes.add(c)
-            if self.use_skills:
-                self._skill_step(c, xc)
-            self.memory.add(self._frozen_copy(xc) if self.frozen else xc, c)
 
-    def _frozen_copy(self, xc):
-        return self.augment(xc, self.memory_rng)
-
-    def _stored(self, x, rng):
-        """Model inputs for samples taken from the memory."""
-        return x.astype(DTYPE) if self.frozen else self.augment(x, rng)
-
-    def end_experience(self):
+    def end_experience(self) -> None:
+        """Mark a task boundary: classes seen so far become eligible for reuse."""
         self.completed_classes |= self.current_classes
         self.current_classes = set()
 
-    def _train_skill(self, xc, c):
+    def _train_skill(self, xc: np.ndarray, c: int) -> None:
         for _ in range(self.skill_epochs):
-            batch = self.augment(xc[self.skill_rng.permutation(len(xc))], self.skill_rng)
+            order = self.skill_rng.permutation(len(xc))
+            batch = self._train_inputs(xc[order], self.skill_rng)
             for i in range(0, len(batch), 64):
-                part = batch[i:i + 64]
-                self.worker.train_step(part, np.full(len(part), c), self.skill_lr)
+                part = batch[i : i + 64]
+                self._worker.learn(part, np.full(len(part), c))
 
-    def _skill_step(self, c, xc):
+    def _skill_step(self, c: int, xc: np.ndarray) -> None:
         skill = self.skills.class_to_skill.get(c)
         if skill is None:
             best = find_best_skill(self._probe(c, xc), self.margin, self.floor)
@@ -116,128 +222,178 @@ class SkillMemoryLearner:
             decision = "scratch" if best is None else "reuse"
         else:
             decision = "reuse"
+        if skill is None and len(self.skills) >= self.skills.max_skills:
+            raise CapacityError(
+                f"class {c} needs a new skill but all {self.skills.max_skills} are used"
+            )
         if skill is not None and not self.mutable:  # keep the snapshot as it is
             self.skills.assign(skill, c)
             self.decisions.append((c, decision, skill))
             return
-        self.worker.load_state(self.initial_state if skill is None
-                               else self.skills.states[skill])
+        self._worker.set_state(
+            copy_state(self._initial_state) if skill is None else self.skills.get(skill)
+        )
         self._train_skill(xc, c)
         if skill is None:
-            skill = self.skills.add(self.worker.state(), c)
+            skill = self.skills.add(self._worker.get_state(), c)
         else:
             self.skills.assign(skill, c)
-            self.skills.states[skill] = self.worker.state()
+            self.skills.update(skill, self._worker.get_state())
         self.decisions.append((c, decision, skill))
 
-    def _score(self, x, c):
-        y = np.full(len(x), c)
-        logits = self.worker.logits(x)
-        # float32 like the original, so ties with a threshold resolve the same way
-        accuracy = np.float32((logits.argmax(1) == y).sum()) / np.float32(len(y))
-        return float(np.exp(-cross_entropy(logits, y)[0])), float(accuracy)
+    def _score(self, x: np.ndarray, c: int) -> tuple[float, float]:
+        """Geometric mean probability of class ``c``, and top-1 accuracy."""
+        logits = scores(self._worker, x)
+        z = logits - logits.max(1, keepdims=True)
+        logp = z[:, c] - np.log(np.exp(z).sum(1))
+        accuracy = np.float32((logits.argmax(1) == c).sum()) / np.float32(len(x))
+        return float(np.exp(logp.mean())), float(accuracy)
 
-    def _probe(self, c, xc):
+    def _probe(self, c: int, xc: np.ndarray) -> list[dict]:
         """New-class fit for every skill, then old-class safety for the best few.
 
-        chance is 0: the original uses 1/width only for Avalanche's
-        IncrementalClassifier, and these models have a full-width head."""
-        new_x = self.augment(xc[:self.probe_size], self.skill_rng)
-        candidates = []
-        for skill, state in enumerate(self.skills.states):
-            self.worker.load_state(state)
+        ``chance`` is 0 because models score all ``num_classes`` outputs.
+        """
+        if not len(self.skills):
+            return []
+        new_x = self._train_inputs(xc[: self.probe_size], self.skill_rng)
+        candidates: list[dict[str, Any]] = []
+        for skill in range(len(self.skills)):
+            self._worker.set_state(self.skills.get(skill))
             score, accuracy = self._score(new_x, c)
-            candidates.append({"skill": skill, "new_score": score,
-                               "new_accuracy": accuracy, "chance": 0.0})
+            candidates.append(
+                {
+                    "skill": skill,
+                    "new_score": score,
+                    "new_accuracy": accuracy,
+                    "chance": 0.0,
+                }
+            )
         candidates.sort(key=lambda r: (r["new_score"], r["new_accuracy"]), reverse=True)
         results = []
-        for r in candidates[:self.max_candidates]:  # None checks every skill
+        for r in candidates[: self.max_candidates]:  # None checks every skill
             old = sorted(self.skills.classes[r["skill"]])
             if not all(o in self.completed_classes for o in old):
                 continue
-            self.worker.load_state(self.skills.states[r["skill"]])
+            self._worker.set_state(self.skills.get(r["skill"]))
             accuracies = []
             for o in old:  # old data comes from the sample memory only
                 stored = self.memory.items[o]
-                pick = self.skill_rng.permutation(len(stored))[:self.probe_size]
-                accuracies.append(self._score(
-                    self._stored(np.stack([stored[i] for i in pick]), self.skill_rng), o)[1])
+                pick = self.skill_rng.permutation(len(stored))[: self.probe_size]
+                old_x = np.stack([stored[i] for i in pick])
+                inputs = self._train_inputs(old_x, self.skill_rng)
+                accuracies.append(self._score(inputs, o)[1])
             results.append({**r, "old_accuracy": min(accuracies)})
         return results
 
     # -- inference ----------------------------------------------------------
 
-    def consolidate(self):
-        """Train a fresh classifier on everything in the sample memory."""
-        if not len(self.memory):
+    def consolidate(self) -> SkillMemoryLearner:
+        """Train a fresh classifier on the sample memory, if it has changed.
+
+        The result depends only on the seed, the memory and ``samples_seen``,
+        not on how often ``predict`` was called earlier.
+        """
+        if not self.seen_classes:
             raise RuntimeError("nothing learned yet")
+        if self.model is not None:
+            return self
+        rng = np.random.default_rng([self._fit_seed, self.samples_seen])
         x, y = self.memory.arrays()
-        model = self.model_factory(self.fit_rng)  # fresh init every time, as in 0.1.4
+        model = self.model_factory(rng)
+        if model.num_classes != self.num_classes:
+            raise ValueError("classifier and skill models disagree on num_classes")
         for _ in range(self.epochs):
-            order = self.fit_rng.permutation(len(y))
+            order = rng.permutation(len(y))
             for i in range(0, len(y), self.batch_size):
-                pick = order[i:i + self.batch_size]
-                model.train_step(self._stored(x[pick], self.fit_rng), y[pick], self.lr)
+                pick = order[i : i + self.batch_size]
+                model.learn(self._train_inputs(x[pick], rng), y[pick])
         self.model = model
         return self
 
-    def predict(self, x):
-        """Class ids for already-normalised inputs."""
-        if self.model is None:
-            self.consolidate()
-        return self.model.logits(np.asarray(x, DTYPE)).argmax(1)
+    def _classifier(self) -> Model:
+        self.consolidate()
+        assert self.model is not None
+        return self.model
 
-    def stats(self):
-        kept = len(self.memory)
-        if (self.memory.retention == "per_chunk" and self.memory.items
-                and kept > self.memory.per_class * len(self.memory.items)):
-            warnings.warn(f"retention='per_chunk' holds {kept} of {self.samples_seen} "
-                          "samples: not comparable with a bounded replay method", stacklevel=2)
-        return {"samples_seen": self.samples_seen, "samples_retained": kept,
-                "skills": len(self.skills)}
+    def stats(self) -> dict[str, int]:
+        return {
+            "samples_seen": self.samples_seen,
+            "samples_retained": len(self.memory),
+            "skills": len(self.skills),
+        }
 
 
-class ERLearner:
-    """Experience replay with a class-balanced buffer (baseline)."""
+class ERLearner(_Rehearsal):
+    """Experience replay with a class-balanced buffer (baseline).
 
-    def __init__(self, model_factory, *, total=2000, lr=0.1, epochs=3, batch_size=10,
-                 augment=None, seed=0):
-        self.augment = augment or _identity
-        self.lr, self.epochs, self.batch_size = lr, epochs, batch_size
-        self.rng, _, init = _streams(seed, 3)  # unused stream keeps 0.2 seeds
-        self.model = model_factory(init)
+    Each chunk is learned together with ``batch_size`` replayed samples,
+    ``epochs`` times. ``model`` receives the ids of the classes seen so far.
+    """
+
+    def __init__(
+        self,
+        model_factory: ModelFactory,
+        *,
+        total: int = 2000,
+        epochs: int = 3,
+        batch_size: int = 10,
+        augment: Augment | None = None,
+        preprocess: Preprocess | None = None,
+        seed: int | None = 0,
+    ):
+        super().__init__(augment, preprocess)
+        self.epochs = positive_int("epochs", epochs)
+        self.batch_size = positive_int("batch_size", batch_size)
+        replay, init = np.random.SeedSequence(seed).spawn(2)
+        self.rng = np.random.default_rng(replay)
+        self.model = model_factory(np.random.default_rng(init))
+        self.num_classes = self.model.num_classes
         self.memory = SampleMemory("total", total=total, seed=seed)
-        self.seen_classes = np.zeros(self.model.num_classes, bool)
-        self.samples_seen = 0
 
-    def learn_chunk(self, x, y):
-        x, y = _check(x, y, self.model.num_classes)
+    def learn_chunk(self, x, y) -> None:
+        """Learn one mini-batch. If this raises, the learner is left as it was."""
+        x, y = self._check_batch(x, y)
+        classes = [int(c) for c in np.unique(y)]
+        self.memory.check_room(set(classes))
+        saved = (
+            self.memory.snapshot(),
+            self.rng.bit_generator.state,
+            copy_state(self.model.get_state()),
+        )
+        try:
+            seen = np.array(sorted(self.seen_classes.union(classes)))
+            for _ in range(self.epochs):
+                bx, by = self._train_inputs(x, self.rng), y
+                if len(self.memory):
+                    rx, ry = self.memory.draw(self.rng, self.batch_size)
+                    bx = np.concatenate([bx, self._train_inputs(rx, self.rng)])
+                    by = np.concatenate([by, ry])
+                self.model.learn(bx, by, classes=seen)
+            for c in classes:
+                self.memory.add(x[y == c], c)  # raw, re-augmented at every replay
+        except BaseException:
+            memory, rng_state, state = saved
+            self.memory.restore(memory)
+            self.rng.bit_generator.state = rng_state
+            self.model.set_state(state)
+            raise
+        self.sample_shape = x.shape[1:]
         self.samples_seen += len(y)
-        self.seen_classes[y] = True
-        if len(y) < self.batch_size:
-            return  # main.py trains with drop_last=True
-        self.model.active = self.seen_classes  # Avalanche's IncrementalClassifier
-        buffer = self.memory.arrays() if len(self.memory) else None  # raw samples
-        for _ in range(self.epochs):
-            bx, by = self.augment(x, self.rng), y
-            if buffer:
-                pick = self.rng.integers(len(buffer[1]), size=self.batch_size)
-                bx = np.concatenate([bx, self.augment(buffer[0][pick], self.rng)])
-                by = np.concatenate([by, buffer[1][pick]])
-            self.model.train_step(bx, by, self.lr)
-        for c in map(int, np.unique(y)):
-            self.memory.add(x[y == c], c)  # raw, re-augmented at every replay
+        self.seen_classes.update(classes)
 
-    def end_experience(self):
-        pass
+    def end_experience(self) -> None:
+        """ER does not use task boundaries."""
 
-    def consolidate(self):
+    def consolidate(self) -> ERLearner:
         return self
 
-    def predict(self, x):
-        logits = self.model.logits(np.asarray(x, DTYPE))
-        return np.where(self.seen_classes, logits, -np.inf).argmax(1)
+    def _classifier(self) -> Model:
+        return self.model
 
-    def stats(self):
-        return {"samples_seen": self.samples_seen,
-                "samples_retained": len(self.memory), "skills": 0}
+    def stats(self) -> dict[str, int]:
+        return {
+            "samples_seen": self.samples_seen,
+            "samples_retained": len(self.memory),
+            "skills": 0,
+        }

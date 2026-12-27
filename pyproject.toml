@@ -1,23 +1,71 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "skill-memory"
-version = "0.4.2"
-description = "Small NumPy-only continual learning package: Skill Memory, ER baseline, split benchmarks"
+dynamic = ["version"]
+description = "Continual learning in plain NumPy: Skill Memory and an experience-replay baseline for any model"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mohamed Alkobrosli" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/kobros-tech/skill-memory-numpy"
 
 [project.optional-dependencies]
 images = ["pillow>=9"]
 digits = ["scikit-learn>=1.2"]
-dev = ["pytest>=7"]
-analysis = ["pandas>=2", "matplotlib>=3.7"]
+dev = ["pytest>=7", "mypy>=1.10", "pre-commit>=3.5", "build>=1"]
 
 [tool.setuptools]
 packages = ["skill_memory"]
 
+[tool.setuptools.package-data]
+skill_memory = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "skill_memory.__version__" }
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+extend-exclude = ["results", "data"]
+
+[tool.ruff.lint]
+# Pyflakes, pycodestyle, isort, flake8-bugbear, pyupgrade and flake8-comprehensions.
+select = ["E", "F", "W", "I", "B", "UP", "C4"]
+ignore = ["E501", "B905"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["skill_memory"]
+
+[tool.ruff.format]
+docstring-code-format = false
+
+[tool.mypy]
+files = ["skill_memory"]
+python_version = "3.10"
+# The NumPy layers and dataset loaders are only partly annotated.
+check_untyped_defs = false
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = true
+disable_error_code = ["annotation-unchecked"]
+
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = ["error"]
