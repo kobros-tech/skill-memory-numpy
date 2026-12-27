@@ -1,3 +1,9 @@
+# 0.4.1: external review
+
+- Probe accuracy is float32 as in the original, so threshold ties match.
+- New: `reuse_is_mutable`; `max_safety_candidates=None` checks every skill.
+- Details, test results and one non-matching run: `audit/REVIEW_RESPONSE.md`.
+
 # 0.4.0: matches skill-memory 0.1.4 + ocl_survey again
 
 Changed back to the original behaviour:

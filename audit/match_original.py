@@ -4,7 +4,9 @@
   2. replay: same env; imports THIS package from the folder above
 
     python audit/match_original.py record OCL_SURVEY DATA_DIR TRACE.pt
-    python audit/match_original.py replay OCL_SURVEY DATA_DIR TRACE.pt
+    python audit/match_original.py replay OCL_SURVEY DATA_DIR TRACE.pt [FIRST]
+
+FIRST skips the classifier comparison before that experience.
 
 Both run in float64 and the replay receives the original's chunks, initial
 weights and shuffle orders, so weights must agree to rounding error.
@@ -58,7 +60,7 @@ def record():
                     eval_transform=to_double, dataset_root=data)
     bm = benchmark_with_validation_stream(bm, validation_size=0.05, shuffle=True)
 
-    trace = {"chunks": [], "evaluator_inits": [], "eval": []}
+    trace = {"chunks": [], "evaluator_inits": [], "eval": [], "decisions": []}
 
     def net():
         return TorchNet(nclasses=10, input_size=(32, 32, 1))
@@ -91,6 +93,13 @@ def record():
         return before(s, **kwargs)
 
     plugin.before_training_exp = spy
+    record_class = plugin.class_map.record
+
+    def note(rec):
+        trace["decisions"].append((rec.class_id, rec.decision, rec.skill))
+        record_class(rec)
+
+    plugin.class_map.record = note
     for t, experience in enumerate(bm.train_stream):
         stream = with_classes_timeline(split_online_stream(
             [experience], experience_size=10, shuffle=True, drop_last=False,
@@ -108,7 +117,10 @@ def record():
                               evaluator(x).argmax(1)))
         reported = [v for k, v in metrics.items() if k.startswith("Top1_Acc_Stream")][0]
         trace["eval"].append({"tests": tests, "weights": cpu_copy(evaluator.state_dict()),
-                              "reported": float(reported)})
+                              "reported": float(reported),
+                              "decisions": len(trace["decisions"]),
+                              "skills": [cpu_copy(plugin.memory.state(s))
+                                         for s in sorted(plugin.memory.slots())]})
         print(f"original: experience {t + 1} accuracy {reported:.4f}", flush=True)
     trace["skills"] = {slot: (sorted(plugin.class_map.classes_for_skill(slot)),
                               cpu_copy(plugin.memory.state(slot)))
@@ -172,6 +184,7 @@ def replay():
 
     learner = L.SkillMemoryLearner(factory)  # every setting is the package default
     learner.fit_rng = shuffle
+    first_classifier = int(sys.argv[5]) if len(sys.argv) > 5 else 1
     history, position, worst, mismatched, total = [], 0, 0.0, 0, 0
     for t, expected in enumerate(trace["eval"]):
         while position < len(trace["chunks"]) and trace["chunks"][position][3] == t:
@@ -180,6 +193,17 @@ def replay():
             if last:
                 learner.end_experience()
             position += 1
+        done = expected["decisions"]
+        same = learner.decisions == trace["decisions"][:done]
+        skill_gap = max(np.abs(v - to_numpy(state).state()[k]).max()
+                        for mine, state in zip(learner.skills.states, expected["skills"], strict=True)
+                        for k, v in mine.items())
+        print(f"experience {t + 1}: {done} decisions identical {same}, "
+              f"skill weight gap {skill_gap:.1e}", flush=True)
+        assert same
+        if t + 1 < first_classifier:  # optional 5th argument, for short time limits
+            next(inits)
+            continue
         learner.consolidate()
         reference = to_numpy(expected["weights"]).state()
         gap = max(np.abs(v - reference[k]).max() for k, v in learner.model.state().items())
@@ -207,7 +231,7 @@ def replay():
               for k, v in learner.skills.states[slot].items())
     print(f"skill weight gap {gap:.1e}; classifier weight gap {worst:.1e}; "
           f"different predictions {mismatched}/{total}; "
-          f"forgetting {average_forgetting(history):.4f}")
+          + (f"forgetting {average_forgetting(history):.4f}" if first_classifier == 1 else ""))
 
 
 {"record": record, "replay": replay}[stage]()

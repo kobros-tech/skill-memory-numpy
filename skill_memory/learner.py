@@ -44,10 +44,13 @@ class SkillMemoryLearner:
     def __init__(self, model_factory, *, retention="per_chunk", per_class=20, total=2000,
                  use_skills=True, max_skills=200, skill_lr=0.1, skill_epochs=1,
                  forgetting_margin=0.05, score_floor=0.9, probe_size=320,
-                 max_safety_candidates=5, lr=0.0598728574654861, epochs=3,
+                 max_safety_candidates=5, reuse_is_mutable=True, lr=0.0598728574654861, epochs=3,
                  batch_size=10, augment=None, seed=0):
         if epochs < 1 or batch_size < 1:
             raise ValueError("epochs and batch_size must be positive")
+        if max_safety_candidates is not None and max_safety_candidates < 1:
+            raise ValueError("max_safety_candidates must be positive or None")
+        self.mutable = reuse_is_mutable
         self.model_factory = model_factory
         self.augment = augment or _identity
         self.use_skills = use_skills
@@ -113,6 +116,10 @@ class SkillMemoryLearner:
             decision = "scratch" if best is None else "reuse"
         else:
             decision = "reuse"
+        if skill is not None and not self.mutable:  # keep the snapshot as it is
+            self.skills.assign(skill, c)
+            self.decisions.append((c, decision, skill))
+            return
         self.worker.load_state(self.initial_state if skill is None
                                else self.skills.states[skill])
         self._train_skill(xc, c)
@@ -126,10 +133,15 @@ class SkillMemoryLearner:
     def _score(self, x, c):
         y = np.full(len(x), c)
         logits = self.worker.logits(x)
-        return float(np.exp(-cross_entropy(logits, y)[0])), float((logits.argmax(1) == y).mean())
+        # float32 like the original, so ties with a threshold resolve the same way
+        accuracy = np.float32((logits.argmax(1) == y).sum()) / np.float32(len(y))
+        return float(np.exp(-cross_entropy(logits, y)[0])), float(accuracy)
 
     def _probe(self, c, xc):
-        """New-class fit for every skill, then old-class safety for the best few."""
+        """New-class fit for every skill, then old-class safety for the best few.
+
+        chance is 0: the original uses 1/width only for Avalanche's
+        IncrementalClassifier, and these models have a full-width head."""
         new_x = self.augment(xc[:self.probe_size], self.skill_rng)
         candidates = []
         for skill, state in enumerate(self.skills.states):
@@ -139,7 +151,7 @@ class SkillMemoryLearner:
                                "new_accuracy": accuracy, "chance": 0.0})
         candidates.sort(key=lambda r: (r["new_score"], r["new_accuracy"]), reverse=True)
         results = []
-        for r in candidates[:max(1, self.max_candidates)]:
+        for r in candidates[:self.max_candidates]:  # None checks every skill
             old = sorted(self.skills.classes[r["skill"]])
             if not all(o in self.completed_classes for o in old):
                 continue

@@ -207,3 +207,44 @@ def test_er_matches_avalanche_masking_and_drop_last():
     learner.learn_chunk(bm.x_train[:10], bm.y_train[:10])  # only class 0 seen
     np.testing.assert_array_equal(learner.model.state()["1.w"][1:], before["1.w"][1:])
     assert set(learner.predict(bm.normalize(bm.x_test))) == {0}
+
+
+def _learner_with_skills(count, **kwargs):
+    learner = SkillMemoryLearner(factory, **kwargs)
+    x = np.ones((4, 1, 8, 8), np.float32)
+    for c in range(count):
+        learner.skills.add(learner.initial_state, c)
+        learner.memory.items[c] = list(x)
+        learner.completed_classes.add(c)
+    return learner, x
+
+
+@pytest.mark.parametrize("cap, checked", [(5, 5), (None, 7), (2, 2)])
+def test_safety_candidate_limit(cap, checked):
+    learner = SkillMemoryLearner(lambda rng: MLP(64, 8, rng=rng), max_safety_candidates=cap)
+    x = np.ones((4, 1, 8, 8), np.float32)
+    for c in range(7):
+        learner.skills.add(learner.initial_state, c)
+        learner.memory.items[c] = list(x)
+        learner.completed_classes.add(c)
+    assert len(learner._probe(7, x)) == checked
+
+
+@pytest.mark.parametrize("mutable", [True, False])
+def test_reuse_mutability(monkeypatch, mutable):
+    learner, x = _learner_with_skills(1, reuse_is_mutable=mutable)
+    before = learner.skills.states[0]["1.w"].copy()
+    learner.learn_chunk(x, np.zeros(4, int))  # class 0 is known: REUSE
+    assert learner.decisions == [(0, "reuse", 0)]
+    assert np.array_equal(before, learner.skills.states[0]["1.w"]) is not mutable
+
+
+def test_scratch_starts_from_the_initial_state():
+    learner = SkillMemoryLearner(factory, skill_lr=0.0)
+    x = np.ones((4, 1, 8, 8), np.float32)
+    learner.learn_chunk(x, np.zeros(4, int))
+    learner.learn_chunk(x, np.ones(4, int))
+    assert [d[1] for d in learner.decisions] == ["scratch", "scratch"]
+    for skill in learner.skills.states:
+        for key, value in skill.items():
+            np.testing.assert_array_equal(value, learner.initial_state[key])
