@@ -12,8 +12,8 @@ on:
         description: JSON list
         default: "[0,1,2,3,4]"
       methods:
-        description: 'JSON list from "er", "total"'
-        default: '["er","total"]'
+        description: 'JSON list from "er", "total", "original"'
+        default: '["er","original"]'
       split:
         description: 'val for tuning, test for the final comparison'
         type: choice
@@ -34,7 +34,7 @@ env:
   # digits has only 1330 training samples, so it gets a smaller budget
   MEMORY: ${{ (inputs.benchmark || 'split_cifar100') == 'split_digits' && '200' || '2000' }}
   SEEDS: ${{ inputs.seeds || '[0,1,2,3,4]' }}
-  METHODS: ${{ inputs.methods || '["er","total"]' }}
+  METHODS: ${{ inputs.methods || '["er","original"]' }}
 
 jobs:
   prepare:
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: ${{ fromJSON(inputs.methods || '["er","total"]') }}
+        method: ${{ fromJSON(inputs.methods || '["er","original"]') }}
         seed: ${{ fromJSON(inputs.seeds || '[0,1,2,3,4]') }}
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +87,8 @@ jobs:
           case "$METHOD" in
             er)    args="--method er $ER_ARGS" ;;
             total) args="--retention total $TOTAL_ARGS" ;;
+            # skills never change predictions, so skipping them saves time
+            original) args="--retention per_chunk --no-skills" ;;
             *) echo "unknown method $METHOD"; exit 1 ;;
           esac
           python -m skill_memory $args --benchmark "$BENCHMARK" --memory "$MEMORY" \

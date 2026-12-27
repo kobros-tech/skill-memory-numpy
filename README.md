@@ -1,10 +1,11 @@
-# skill-memory 0.3
+# skill-memory 0.4
 
 Small continual-learning package in plain NumPy: the Skill Memory strategy, an
 experience-replay (ER) baseline, and the split benchmarks from `ocl_survey`.
 No PyTorch, no Avalanche.
 
-**Read `CHANGES.md` before quoting any result.** Skills do not take part in
+**Read `CHANGES.md` before quoting any result.** The default matches 0.1.4,
+which keeps every sample. Skills do not take part in
 predictions. `REVIEW.md` is the review of 0.2 and earlier.
 
 ## Install
@@ -19,60 +20,28 @@ pip install ".[dev]" && pytest
 ## Run
 
 ```bash
-python -m skill_memory                                   # digits demo, seconds
-python -m skill_memory --method er --memory 200
-python -m skill_memory --method er --memory 2000 --benchmark split_cifar100 \
-       --download --seeds 0 1 2 3 4
-python -m skill_memory --memory 2000 --benchmark split_cifar100 --seeds 0 1 2 3 4
+python -m skill_memory                                    # digits demo
+python -m skill_memory --benchmark split_cifar100 --download --seeds 0 1 2 3 4
+python -m skill_memory --benchmark split_cifar100 --method er --seeds 0 1 2 3 4
 python -m skill_memory.report results --out comparison --expect-runs 10
 ```
 
-Each run writes `results/run_<benchmark>_<method>_seed<N>.csv`.
+| `--retention` | memory | use it to |
+|---|---|---|
+| `per_chunk` (default) | every sample at chunk size 10 | reproduce the ocl_survey results |
+| `total` | `--memory` samples | compare with ER at equal memory |
+| `per_class` | `--per-class` per class | fixed budget per class |
+
+`--split val` scores on held-out training data, for tuning (`--lr`, `--epochs`,
+`--er-lr`, `--er-passes`).
 
 ## Compare in CI
 
-`.github/workflows/compare.yml` runs every method on every seed and uploads one
-artifact, `comparison-<benchmark>-<run number>`:
-
-- `results.csv`: accuracy per task after each experience, for every run
-- `summary.csv`, `summary.md`: mean and std over complete runs
-
-A push runs ER and Skill Memory on the real CIFAR-100 dataset with 5 seeds
-(10 jobs). The first job downloads it and checks its size. To spend less, start
-the workflow by hand (Actions, "Compare", Run workflow) with seeds `[0]`.
-`split_digits` is a quick plumbing check, chosen the same way. The duration on
-GitHub runners has not been measured; each job is capped at 6 hours.
-
-To analyse, download the artifact and open `notebooks/analyze_comparison.ipynb`.
-The same steps work without CI:
-
-```bash
-python -m skill_memory --benchmark split_cifar100 --download --method er --seeds 0 1 2
-python -m skill_memory --benchmark split_cifar100 --seeds 0 1 2
-python -m skill_memory.report results --out comparison
-```
-
-## Tune first, on validation data
-
-Both methods hold out 5% of each training class. Try settings with `--split val`,
-then run the chosen ones once with `--split test`. ER takes `--er-lr` and
-`--er-passes`; Skill Memory takes `--lr` and `--epochs`. Give both a similar
-number of trials.
-
-```bash
-python -m skill_memory --benchmark split_cifar100 --split val --epochs 20 --out tuning
-python -m skill_memory --benchmark split_cifar100 --split val --method er --er-lr 0.03 --out tuning
-python -m skill_memory.report tuning --out tuning-summary
-```
-
-To analyse, download the artifact and open `notebooks/analyze_comparison.ipynb`.
-The same steps work without CI:
-
-```bash
-python -m skill_memory --method er --memory 200 --seeds 0 1 2
-python -m skill_memory --retention total --memory 200 --seeds 0 1 2
-python -m skill_memory.report results --out comparison
-```
+A push runs `er` and `original` on CIFAR-100 with 5 seeds and uploads one
+artifact with `results.csv`, `summary.csv` and `summary.md`. `original` runs
+with `--no-skills` (identical predictions). Jobs are capped at 340 minutes;
+`original` is estimated to need about 5 hours, which is close to that cap.
+Plot the artifact with `notebooks/analyze_comparison.ipynb`.
 
 ## Use from Python
 

@@ -143,7 +143,7 @@ def _resize32(x):
     t = (pos - lo).astype(np.float32)
     rows = x[:, lo] * (1 - t)[:, None] + x[:, hi] * t[:, None]
     out = rows[:, :, lo] * (1 - t) + rows[:, :, hi] * t
-    return np.round(out).astype(np.uint8)[:, None]
+    return out[:, None]  # unrounded floats, as torchvision resizes tensors
 
 
 def _mnist(root):

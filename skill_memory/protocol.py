@@ -8,11 +8,11 @@ import numpy as np
 
 
 def average_forgetting(history):
-    """As Avalanche's StreamForgetting: mean over EARLIER tasks of (accuracy right
-    after the task was learned - current accuracy). 0 after the first task."""
+    """As ocl_survey's compute_average_forgetting (used by the notebook): mean over
+    all seen tasks of (best accuracy so far - current accuracy)."""
     final = history[-1]
-    drops = [history[t][t] - final[t] for t in range(len(final) - 1)]
-    return float(np.mean(drops)) if drops else 0.0
+    return float(np.mean([max(h[t] for h in history if t < len(h)) - final[t]
+                          for t in range(len(final))]))
 
 
 def run_protocol(learner, benchmark, *, seed=0, chunk_size=10, val_size=0.05,

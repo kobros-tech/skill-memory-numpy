@@ -15,15 +15,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="skill_memory")
     p.add_argument("--benchmark", default="split_digits")
     p.add_argument("--method", choices=["skill_memory", "er"], default="skill_memory")
-    p.add_argument("--retention", choices=["total", "per_class"], default="total")
+    p.add_argument("--retention", choices=["per_chunk", "total", "per_class"],
+                   default="per_chunk", help="per_chunk is the original behaviour")
     p.add_argument("--per-class", type=int, default=20)
     p.add_argument("--memory", type=int, default=2000, help="size for ER / total")
     p.add_argument("--no-skills", action="store_true")
     p.add_argument("--lr", type=float, help="Skill Memory classifier learning rate")
     p.add_argument("--epochs", type=int, help="Skill Memory classifier epochs (default 3)")
     p.add_argument("--er-lr", type=float,
-                   help="ER learning rate (default: ocl_survey's tuned value on "
-                        "split_cifar100, else 0.1)")
+                   help="ER learning rate (default 0.1, as in the notebook)")
     p.add_argument("--er-passes", type=int, help="ER updates per mini-batch (default 3)")
     p.add_argument("--split", choices=["test", "val"], default="test",
                    help="use val for tuning, test only for the final comparison")
@@ -45,8 +45,7 @@ def main(argv=None):
     if a.method == "er":
         label = f"er-{a.memory}"
         given = {"lr": a.er_lr, "passes": a.er_passes}
-        lr = a.er_lr if a.er_lr is not None else (
-            tuned if a.benchmark == "split_cifar100" else 0.1)
+        lr = a.er_lr if a.er_lr is not None else 0.1
         epochs = a.er_passes if a.er_passes is not None else 3
     else:
         budget = a.memory if a.retention == "total" else a.per_class

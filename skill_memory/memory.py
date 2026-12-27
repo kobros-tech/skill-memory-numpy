@@ -36,14 +36,18 @@ class SkillMemory:
 
 
 class SampleMemory:
-    """Bounded (x, y) rehearsal memory, reservoir sampled. Stores raw samples.
+    """(x, y) rehearsal memory.
+
+    retention="per_chunk": the original skill-memory 0.1.4 behaviour. Keep up to
+        `per_class` samples of each class from EVERY call to `add`. NOT a fixed
+        budget: with chunks of 10 it keeps the whole stream.
 
     retention="total": at most `total` samples, split evenly over seen classes.
     retention="per_class": at most `per_class` samples per class.
     """
 
     def __init__(self, retention="total", per_class=20, total=2000, seed=0):
-        if retention not in ("per_class", "total"):
+        if retention not in ("per_chunk", "per_class", "total"):
             raise ValueError(f"unknown retention {retention!r}")
         if per_class < 1 or total < 1:
             raise ValueError("per_class and total must be positive")
@@ -54,6 +58,12 @@ class SampleMemory:
 
     def add(self, x, class_id):
         kept = self.items[class_id]
+        if self.retention == "per_chunk":
+            if len(x) > self.per_class:
+                x = x[self.rng.permutation(len(x))[:self.per_class]]
+            kept.extend(np.array(s) for s in x)
+            self.seen[class_id] += len(x)
+            return
         cap = self.per_class
         if self.retention == "total":
             n = len(self.items)

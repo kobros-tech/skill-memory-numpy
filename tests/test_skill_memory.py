@@ -74,17 +74,24 @@ def test_bounded_retention_respects_budget():
     assert len(per_class) == 20 and len(total) == 12
 
 
-def test_default_memory_is_bounded_and_raw():
+def test_default_is_the_original_retention():
     bm = toy()
-    learner, result = run(bm, total=40)
+    with pytest.warns(UserWarning, match="not comparable"):
+        learner, result = run(bm)
+    assert result["samples_retained"] == result["samples_seen"]
+
+
+def test_bounded_memory_is_raw():
+    bm = toy()
+    learner, result = run(bm, retention="total", total=40)
     assert result["samples_retained"] == 40 < result["samples_seen"]
     assert learner.memory.arrays()[0].dtype == np.uint8  # augmented at use, not storage
 
 
-def test_forgetting_matches_avalanche_definition():
+def test_forgetting_matches_notebook_definition():
     assert average_forgetting([[0.9]]) == 0.0
-    # task 0: 0.6 after learning, 0.8 later, 0.5 now. Task 1 is the newest.
-    assert average_forgetting([[0.6], [0.8, 0.7], [0.5, 0.7, 0.9]]) == pytest.approx(0.05)
+    # task 0: best 0.8, now 0.5. task 1: best 0.7, now 0.7. task 2: newest.
+    assert average_forgetting([[0.6], [0.8, 0.7], [0.5, 0.7, 0.9]]) == pytest.approx(0.1)
 
 
 def test_validation_split_never_reads_test_data(tmp_path, monkeypatch):
@@ -99,10 +106,12 @@ def test_validation_split_never_reads_test_data(tmp_path, monkeypatch):
     assert (row["method"], row["split"], row["lr"]) == ("er-40-lr0.05-val", "val", "0.05")
 
 
-def test_skills_do_not_affect_predictions():
+@pytest.mark.filterwarnings("ignore:retention")
+@pytest.mark.parametrize("retention", ["per_chunk", "per_class"])
+def test_skills_do_not_affect_predictions(retention):
     bm = toy()
-    with_skills, a = run(bm, retention="per_class", per_class=5)
-    without, b = run(bm, retention="per_class", per_class=5, use_skills=False)
+    with_skills, a = run(bm, retention=retention, per_class=5)
+    without, b = run(bm, retention=retention, per_class=5, use_skills=False)
     assert a["skills"] > 0 and b["skills"] == 0
     assert a["history"] == b["history"]
     for key, value in with_skills.model.state().items():
@@ -176,13 +185,25 @@ def test_report_separates_incomplete_runs(tmp_path):
         report.main([str(tmp_path), "--out", str(out), "--expect-runs", "2"])
     row = report.read([out / "summary.csv"])[0]
     assert (row["complete_runs"], row["incomplete_runs"]) == ("1", "1")
-    assert float(row["accuracy"]) == 0.625 and float(row["forgetting"]) == 0.25
+    assert float(row["accuracy"]) == 0.625 and float(row["forgetting"]) == 0.125
 
 
-@pytest.mark.parametrize("flags", [["--method", "er"], ["--retention", "total"],
+@pytest.mark.parametrize("flags", [["--method", "er"], ["--retention", "total"], ["--retention", "per_chunk"],
                                    ["--retention", "per_class"]])
 def test_command_line(tmp_path, monkeypatch, flags):
     monkeypatch.setattr(cli, "load", lambda *_: toy())
     cli.main([*flags, "--memory", "40", "--out", str(tmp_path)])
     rows = report.read(tmp_path.glob("run_*.csv"))
     assert report.summarize(rows)[0]["complete_runs"] == 1
+
+
+def test_er_matches_avalanche_masking_and_drop_last():
+    bm = toy()
+    learner = ERLearner(factory, total=40, augment=bm.augment)
+    before = learner.model.state()
+    learner.learn_chunk(bm.x_train[:4], bm.y_train[:4])  # short chunk: no update
+    for key, value in learner.model.state().items():
+        np.testing.assert_array_equal(value, before[key])
+    learner.learn_chunk(bm.x_train[:10], bm.y_train[:10])  # only class 0 seen
+    np.testing.assert_array_equal(learner.model.state()["1.w"][1:], before["1.w"][1:])
+    assert set(learner.predict(bm.normalize(bm.x_test))) == {0}

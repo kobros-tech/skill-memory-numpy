@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from .decision import find_best_skill
@@ -39,7 +41,7 @@ class SkillMemoryLearner:
     `use_skills=False` drops the first part. Predictions are bit-identical.
     """
 
-    def __init__(self, model_factory, *, retention="total", per_class=20, total=2000,
+    def __init__(self, model_factory, *, retention="per_chunk", per_class=20, total=2000,
                  use_skills=True, max_skills=200, skill_lr=0.1, skill_epochs=1,
                  forgetting_margin=0.05, score_floor=0.9, probe_size=320,
                  max_safety_candidates=5, lr=0.0598728574654861, epochs=3,
@@ -54,9 +56,12 @@ class SkillMemoryLearner:
         self.margin, self.floor = forgetting_margin, score_floor
         self.probe_size, self.max_candidates = probe_size, max_safety_candidates
         # Separate random streams: skill work can never change the classifier.
-        self.skill_rng, self.fit_rng, init = _streams(seed, 3)
+        self.skill_rng, self.fit_rng, init, self.memory_rng = _streams(seed, 4)
         self.init_seed = int(init.integers(2**31))
         self.memory = SampleMemory(retention, per_class, total, seed)
+        # The original stores each retained image already augmented, once.
+        # Bounded modes store raw images and augment at every use.
+        self.frozen = retention == "per_chunk"
         self.skills = SkillMemory(max_skills)
         self.completed_classes: set[int] = set()
         self.current_classes: set[int] = set()
@@ -80,7 +85,14 @@ class SkillMemoryLearner:
             self.current_classes.add(c)
             if self.use_skills:
                 self._skill_step(c, xc)
-            self.memory.add(xc, c)  # raw, re-augmented at every use
+            self.memory.add(self._frozen_copy(xc) if self.frozen else xc, c)
+
+    def _frozen_copy(self, xc):
+        return self.augment(xc, self.memory_rng)
+
+    def _stored(self, x, rng):
+        """Model inputs for samples taken from the memory."""
+        return x.astype(DTYPE) if self.frozen else self.augment(x, rng)
 
     def end_experience(self):
         self.completed_classes |= self.current_classes
@@ -136,7 +148,8 @@ class SkillMemoryLearner:
             for o in old:  # old data comes from the sample memory only
                 stored = self.memory.items[o]
                 pick = self.skill_rng.permutation(len(stored))[:self.probe_size]
-                accuracies.append(self._score(self.augment(np.stack([stored[i] for i in pick]), self.skill_rng), o)[1])
+                accuracies.append(self._score(
+                    self._stored(np.stack([stored[i] for i in pick]), self.skill_rng), o)[1])
             results.append({**r, "old_accuracy": min(accuracies)})
         return results
 
@@ -152,7 +165,7 @@ class SkillMemoryLearner:
             order = self.fit_rng.permutation(len(y))
             for i in range(0, len(y), self.batch_size):
                 pick = order[i:i + self.batch_size]
-                model.train_step(self.augment(x[pick], self.fit_rng), y[pick], self.lr)
+                model.train_step(self._stored(x[pick], self.fit_rng), y[pick], self.lr)
         self.model = model
         return self
 
@@ -164,6 +177,10 @@ class SkillMemoryLearner:
 
     def stats(self):
         kept = len(self.memory)
+        if (self.memory.retention == "per_chunk" and self.memory.items
+                and kept > self.memory.per_class * len(self.memory.items)):
+            warnings.warn(f"retention='per_chunk' holds {kept} of {self.samples_seen} "
+                          "samples: not comparable with a bounded replay method", stacklevel=2)
         return {"samples_seen": self.samples_seen, "samples_retained": kept,
                 "skills": len(self.skills)}
 
@@ -178,11 +195,16 @@ class ERLearner:
         self.rng, _, init = _streams(seed, 3)  # unused stream keeps 0.2 seeds
         self.model = model_factory(init)
         self.memory = SampleMemory("total", total=total, seed=seed)
+        self.seen_classes = np.zeros(self.model.num_classes, bool)
         self.samples_seen = 0
 
     def learn_chunk(self, x, y):
         x, y = _check(x, y, self.model.num_classes)
         self.samples_seen += len(y)
+        self.seen_classes[y] = True
+        if len(y) < self.batch_size:
+            return  # main.py trains with drop_last=True
+        self.model.active = self.seen_classes  # Avalanche's IncrementalClassifier
         buffer = self.memory.arrays() if len(self.memory) else None  # raw samples
         for _ in range(self.epochs):
             bx, by = self.augment(x, self.rng), y
@@ -201,7 +223,8 @@ class ERLearner:
         return self
 
     def predict(self, x):
-        return self.model.logits(np.asarray(x, DTYPE)).argmax(1)
+        logits = self.model.logits(np.asarray(x, DTYPE))
+        return np.where(self.seen_classes, logits, -np.inf).argmax(1)
 
     def stats(self):
         return {"samples_seen": self.samples_seen,

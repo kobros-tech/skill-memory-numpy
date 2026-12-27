@@ -146,6 +146,7 @@ class Model(Layer):
     """Shared state handling and the SGD step."""
 
     num_classes: int
+    active = None  # optional bool mask of output units that take part in training
 
     def state(self):
         return {name + key: value.copy()
@@ -171,7 +172,11 @@ class Model(Layer):
 
     def train_step(self, x, y, lr):
         logits = self.forward(x, train=True)
-        loss, dlogits = cross_entropy(logits, y)
+        if self.active is None:
+            loss, dlogits = cross_entropy(logits, y)
+        else:  # inactive units get a constant logit, so no gradient
+            loss, dlogits = cross_entropy(np.where(self.active, logits, -1000.0), y)
+            dlogits = dlogits * self.active
         self.backward(dlogits)
         for _, mod in self.modules():
             for key, grad in mod.grads.items():
