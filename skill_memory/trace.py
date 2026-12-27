@@ -155,7 +155,7 @@ class Outcome:
 
     def add(self, predictions: np.ndarray, labels: np.ndarray) -> None:
         # same bytes as hashing all predictions at once
-        self._hash.update(np.ascontiguousarray(predictions, "<i8"))
+        self._hash.update(np.ascontiguousarray(predictions, "<i8").data)
         for counter, y in (
             (self._total, labels),
             (self._correct, labels[predictions == labels]),

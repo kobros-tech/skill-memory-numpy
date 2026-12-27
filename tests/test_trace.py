@@ -245,7 +245,12 @@ def test_incremental_outcome_equals_all_at_once():
     for part in (slice(0, 3), slice(3, 4), slice(4, None)):
         outcome.add(p[part], y[part])
     result = outcome.result()
-    assert result["predictions_sha256"] == hashlib.sha256(p.astype("<i8")).hexdigest()
+    # the bytes the earlier all-at-once implementation hashed
+    expected = hashlib.sha256(p.astype("<i8").tobytes()).hexdigest()
+    assert result["predictions_sha256"] == expected
+    strided = Outcome(1)  # non-contiguous and narrower integers hash the same
+    strided.add(np.repeat(p, 2)[::2].astype(np.int32), y)
+    assert strided.result()["predictions_sha256"] == expected
     assert result["classes"] == [
         {"class_id": int(c), "accuracy": float((p[y == c] == c).mean()), "n": n}
         for c, n in ((0, 3), (1, 3), (2, 1))

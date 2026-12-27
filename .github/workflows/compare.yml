@@ -1,11 +1,13 @@
 name: Compare
 
-# Expensive: hours of CIFAR-100 training. It runs automatically on pushes to main,
-# never for pull requests or other branches (tests.yml covers those).
+# Expensive: hours of CIFAR-100 training. It never runs for pull requests
+# (tests.yml covers those).
+# TEMPORARY: runs on pushes to the experiment branch only. Restore "main" before
+# merging.
 on:
   push:
     branches:
-      - main
+      - perf/prune-skill-probe
 
 permissions:
   contents: read
