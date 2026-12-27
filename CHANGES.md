@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- The skill probe no longer runs models whose output cannot change the decision.
+  Decisions, skill states, random streams and predictions are unchanged. Errors
+  such as non-finite output in a skipped evaluation are no longer raised there.
+- Added `scripts/measure_skills.py` for timings and result fingerprints.
+
 ## 0.5.0
 
 A standalone release with an explicit strategy/model interface. It breaks

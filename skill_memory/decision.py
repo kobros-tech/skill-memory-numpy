@@ -22,6 +22,16 @@ def _strongest(results, key, floor):
     return {r["skill"] for r in ranked[: split + 1] if r[key] > floor}
 
 
+def can_reuse(result, score_floor=0.9):
+    """Whether the new-class results alone still allow picking this skill.
+
+    Necessary, not sufficient: old-class safety and the ranking gap also apply.
+    """
+    chance = result["chance"]
+    floor = chance if score_floor is None else score_floor
+    return result["new_score"] > floor and result["new_accuracy"] > chance
+
+
 def find_best_skill(results, forgetting_margin=0.05, score_floor=0.9):
     safe = [r for r in results if r["old_accuracy"] > r["chance"] + forgetting_margin]
     if not safe:

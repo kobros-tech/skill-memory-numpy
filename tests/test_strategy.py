@@ -81,7 +81,7 @@ def test_new_class_reuses_a_skill_only_after_a_task_boundary(monkeypatch):
 
 
 @pytest.mark.parametrize("cap, checked", [(5, 5), (None, 7), (2, 2)])
-def test_safety_candidate_limit(cap, checked):
+def test_safety_candidate_limit(cap, checked, monkeypatch):
     learner = SkillMemoryLearner(
         lambda rng: MLP(64, 8, rng=rng), max_safety_candidates=cap
     )
@@ -90,6 +90,7 @@ def test_safety_candidate_limit(cap, checked):
         learner.skills.add(learner._initial_state, c)
         learner.memory.add(x, c)
         learner.completed_classes.add(c)
+    monkeypatch.setattr(learner, "_score", lambda x, c: (0.99, 1.0))
     assert len(learner._probe(7, x)) == checked
 
 

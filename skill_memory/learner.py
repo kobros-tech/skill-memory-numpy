@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from .decision import find_best_skill
+from .decision import can_reuse, find_best_skill
 from .errors import CapacityError
 from .interface import Model, ModelFactory, copy_state, scores
 from .memory import SampleMemory, SkillMemory, positive_int
@@ -252,11 +252,23 @@ class SkillMemoryLearner(_Rehearsal):
     def _probe(self, c: int, xc: np.ndarray) -> list[dict]:
         """New-class fit for every skill, then old-class safety for the best few.
 
+        Returns nothing when no skill can be reused, whatever its old-class
+        accuracy would be; models are then not run where the result cannot
+        matter. Random numbers are still drawn as in a full probe, so later
+        training is unaffected.
+
         ``chance`` is 0 because models score all ``num_classes`` outputs.
         """
         if not len(self.skills):
             return []
         new_x = self._train_inputs(xc[: self.probe_size], self.skill_rng)
+        eligible = {
+            skill
+            for skill, classes in enumerate(self.skills.classes)
+            if classes <= self.completed_classes
+        }
+        if not eligible:  # e.g. the whole first experience
+            return []
         candidates: list[dict[str, Any]] = []
         for skill in range(len(self.skills)):
             self._worker.set_state(self.skills.get(skill))
@@ -270,20 +282,28 @@ class SkillMemoryLearner(_Rehearsal):
                 }
             )
         candidates.sort(key=lambda r: (r["new_score"], r["new_accuracy"]), reverse=True)
+        shortlist = [
+            r
+            for r in candidates[: self.max_candidates]  # None checks every skill
+            if r["skill"] in eligible
+        ]
+        # find_best_skill can only pick a skill that passes these two tests.
+        can_win = any(can_reuse(r, self.floor) for r in shortlist)
         results = []
-        for r in candidates[: self.max_candidates]:  # None checks every skill
+        for r in shortlist:
             old = sorted(self.skills.classes[r["skill"]])
-            if not all(o in self.completed_classes for o in old):
-                continue
-            self._worker.set_state(self.skills.get(r["skill"]))
+            if can_win:
+                self._worker.set_state(self.skills.get(r["skill"]))
             accuracies = []
             for o in old:  # old data comes from the sample memory only
                 stored = self.memory.items[o]
                 pick = self.skill_rng.permutation(len(stored))[: self.probe_size]
                 old_x = np.stack([stored[i] for i in pick])
-                inputs = self._train_inputs(old_x, self.skill_rng)
-                accuracies.append(self._score(inputs, o)[1])
-            results.append({**r, "old_accuracy": min(accuracies)})
+                inputs = self._train_inputs(old_x, self.skill_rng)  # draws always
+                if can_win:
+                    accuracies.append(self._score(inputs, o)[1])
+            if can_win:
+                results.append({**r, "old_accuracy": min(accuracies)})
         return results
 
     # -- inference ----------------------------------------------------------
