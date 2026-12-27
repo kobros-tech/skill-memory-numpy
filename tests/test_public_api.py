@@ -90,6 +90,24 @@ def test_command_line(tmp_path, monkeypatch, flags):
     assert report.summarize(rows)[0]["complete_runs"] == 1
 
 
+def test_configurations_get_separate_labels(tmp_path, monkeypatch):
+    """Runs with different settings must never be averaged together."""
+    monkeypatch.setattr(cli, "load", lambda *_: toy_benchmark())
+    per_chunk = ["--retention", "per_chunk", "--no-skills"]
+    for flags in (
+        ["--method", "er"],
+        ["--method", "er", "--lr", "0.03"],
+        ["--method", "er", "--epochs", "1"],
+        ["--retention", "total"],
+        per_chunk,
+        [*per_chunk, "--lr", "0.0598728574654861"],
+        [*per_chunk, "--split", "val"],
+    ):
+        cli.main([*flags, "--memory", "40", "--out", str(tmp_path)])
+    paths = list(tmp_path.glob("run_*.csv"))
+    assert len(paths) == len(report.summarize(report.read(paths))) == 7
+
+
 def test_report_separates_incomplete_runs(tmp_path):
     def rows(seed, last):
         return [
@@ -117,3 +135,31 @@ def test_report_separates_incomplete_runs(tmp_path):
 @pytest.mark.parametrize("name", ["quickstart_mlp", "custom_model"])
 def test_examples_run(name):
     runpy.run_path(str(Path(__file__).parents[1] / "examples" / f"{name}.py"))
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        [(3, 0)],  # first task of the last experience
+        [(3, 1)],  # a middle task
+        [(3, 2)],  # the newest task
+        [(2, 0), (2, 1)],  # a whole earlier experience
+        [(1, 0)],  # nothing usable is left
+    ],
+)
+def test_report_rejects_runs_with_missing_rows(missing):
+    def rows(seed, skip):
+        return [
+            dict(
+                zip(
+                    report.FIELDS,
+                    ["toy", "er", seed, e, 3, t, 0.5, 10, 100, 40, 1.0],
+                )
+            )
+            for e in (1, 2, 3)
+            for t in range(e)
+            if (e, t) not in skip
+        ]
+
+    (row,) = report.summarize(rows(0, []) + rows(1, missing))
+    assert (row["complete_runs"], row["incomplete_runs"]) == (1, 1)

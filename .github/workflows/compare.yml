@@ -1,0 +1,120 @@
+name: Compare
+
+# Expensive: hours of CIFAR-100 training. It runs automatically on pushes to main,
+# never for pull requests or other branches (tests.yml covers those).
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# The experiment is defined here: edit these values to change it.
+env:
+  BENCHMARK: split_cifar100
+  SEEDS: "[0,1,2,3,4]"
+  # "er", "per_chunk_no_skills" or "total" (Skill Memory at ER's memory size)
+  METHODS: '["er","per_chunk_no_skills"]'
+  MEMORY: "2000"
+  # "val" for tuning, "test" for the final comparison
+  SPLIT: test
+  # Learning rates of the v0.4.1 runs, set here so that package defaults cannot
+  # change them.
+  ER_LR: "0.1"
+  SKILL_MEMORY_LR: "0.0598728574654861"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      seeds: ${{ steps.plan.outputs.seeds }}
+      methods: ${{ steps.plan.outputs.methods }}
+    steps:
+      # a matrix cannot read env, so it gets the lists through job outputs
+      - id: plan
+        run: |
+          echo "seeds=$SEEDS" >> "$GITHUB_OUTPUT"
+          echo "methods=$METHODS" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ".[dev,digits]"
+      - run: pytest -q
+      - uses: actions/cache@v4
+        with: {path: data, key: cifar100-v1}
+      - run: |
+          python - <<'PY'
+          from skill_memory.data import load
+          bm = load('split_cifar100', download=True)  # official archive, MD5 checked
+          assert bm.x_train.shape == (50000, 3, 32, 32), bm.x_train.shape
+          assert bm.x_test.shape == (10000, 3, 32, 32), bm.x_test.shape
+          assert bm.num_classes == 100, bm.num_classes
+          print('CIFAR-100:', bm.x_train.shape, bm.x_test.shape)
+          PY
+
+  run:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        method: ${{ fromJSON(needs.prepare.outputs.methods) }}
+        seed: ${{ fromJSON(needs.prepare.outputs.seeds) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ".[digits]"
+      - uses: actions/cache@v4
+        with: {path: data, key: cifar100-v1}
+      - name: Run
+        timeout-minutes: 350   # leaves time to upload partial results
+        env:
+          METHOD: ${{ matrix.method }}
+          SEED: ${{ matrix.seed }}
+        run: |
+          case "$METHOD" in
+            er)
+              args=(--method er --lr "$ER_LR") ;;
+            total)
+              args=(--method skill_memory --retention total --lr "$SKILL_MEMORY_LR") ;;
+            # skills never change predictions, so skipping them saves time
+            per_chunk_no_skills)
+              args=(--method skill_memory --retention per_chunk --no-skills --lr "$SKILL_MEMORY_LR") ;;
+            *) echo "unknown method $METHOD"; exit 1 ;;
+          esac
+          python -m skill_memory "${args[@]}" --benchmark "$BENCHMARK" \
+            --memory "$MEMORY" --seeds "$SEED" --split "$SPLIT" --download --out results
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-${{ matrix.method }}-${{ matrix.seed }}
+          path: results/run_*.csv
+          retention-days: 7
+
+  compare:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install .
+      - uses: actions/download-artifact@v4
+        with: {pattern: run-*, path: results, merge-multiple: true}
+      - name: Merge and check that every run finished
+        run: |
+          expected=$(python -c "import json,os; print(len(json.loads(os.environ['SEEDS'])) * len(json.loads(os.environ['METHODS'])))")
+          status=0
+          python -m skill_memory.report results --out comparison --expect-runs "$expected" || status=$?
+          [ -f comparison/summary.md ] && cat comparison/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparison-${{ env.BENCHMARK }}-${{ github.run_number }}
+          path: comparison/
+          retention-days: 90

@@ -78,6 +78,35 @@ python -m skill_memory.report results --out comparison   # summarise run CSVs
 The bundled models are CPU-only NumPy. Training `SlimResNet18` on a CIFAR
 benchmark takes hours.
 
+## Comparison runs in CI
+
+[`.github/workflows/compare.yml`](.github/workflows/compare.yml) trains every
+method on every seed in parallel and uploads one artifact,
+`comparison-<benchmark>-<run number>`, with `results.csv`, `summary.csv` and
+`summary.md`. It fails if a run does not finish. It runs automatically on pushes to
+`main`, not for pull requests.
+
+It runs CIFAR-100, seeds 0 to 4, and the methods `er` and
+`per_chunk_no_skills`. To change this, edit `env` at the top of the workflow:
+`total` compares Skill Memory with ER at equal memory, and `SPLIT: val` is for
+tuning.
+
+To plot an artifact, run `pip install ".[analysis]"`, install Jupyter, and open
+[`notebooks/analyze_comparison.ipynb`](notebooks/analyze_comparison.ipynb).
+
+## Historical CIFAR-100 results (v0.4.1)
+
+Measured with v0.4.1 over 5 seeds. **The current version has not reproduced them
+yet**, and its defaults and learning behavior differ (see
+[CHANGES.md](CHANGES.md)).
+
+| method                | samples retained | accuracy       | forgetting     |
+| --------------------- | ---------------- | -------------- | -------------- |
+| `per_chunk_no_skills` | 47,500           | 33.06 ± 1.08 % | 11.11 ± 1.72 % |
+| ER                    | 2,000            | 28.44 ± 2.55 % | 37.73 ± 1.86 % |
+
+This is **not** an equal-memory comparison, and no skills took part in it.
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)

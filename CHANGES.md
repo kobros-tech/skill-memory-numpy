@@ -28,6 +28,8 @@ compatibility with 0.4.
 - A `total` budget that is too small no longer corrupts the memory.
 - NaN or infinite inputs and model outputs are rejected.
 - `stats()` no longer emits a warning.
+- The report counts a run as complete only if every experience has a row for
+  every task seen so far.
 
 ### Added
 
@@ -38,9 +40,32 @@ compatibility with 0.4.
 
 ### Removed
 
-- The PyTorch parity audit, its review documents, the experiment workflow and the
-  analysis notebook, with the `analysis` extra.
+- The PyTorch parity audit (`audit/`) and the review document `REVIEW.md`.
+
+### Kept
+
+- The comparison workflow, adapted to the new command line. It now runs on pushes
+  to `main` only, with no manual trigger. It sets the v0.4.1 learning rates explicitly.
+- The protocol, the report and the analysis notebook (`analysis` extra).
+
+## Historical CIFAR-100 results (v0.4.1)
+
+5 seeds, code `f984bba`. These were measured with v0.4.1 and **have not been
+reproduced with 0.5.0**.
+
+| method                | samples retained | accuracy       | forgetting     |
+| --------------------- | ---------------- | -------------- | -------------- |
+| `per_chunk_no_skills` | 47,500           | 33.06 ± 1.08 % | 11.11 ± 1.72 % |
+| ER                    | 2,000            | 28.44 ± 2.55 % | 37.73 ± 1.86 % |
+
+This is not an equal-memory comparison: `per_chunk` kept every training sample.
+The skills were switched off, so they took no part in the 33 %.
+
+0.5.0 runs the same two methods differently. `per_chunk` now augments at every
+use instead of once when stored, and ER now learns the short last chunk of each
+experience. Expect the numbers to differ.
 
 ## Earlier versions
 
-See the git history.
+See the git history. The audit scripts are in it up to commit `f984bba` and in
+`main` before 0.5.0.

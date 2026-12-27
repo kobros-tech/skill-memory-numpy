@@ -55,8 +55,8 @@ def write(path, rows, fields):
         writer.writerows(rows)
 
 
-def curves(rows):
-    """One entry per run and experience: stream accuracy and forgetting so far."""
+def _runs(rows):
+    """(benchmark, method, seed) -> experience -> task -> row."""
     runs = defaultdict(lambda: defaultdict(dict))
     for r in rows:
         key = r["benchmark"], r["method"], int(r["seed"])
@@ -64,11 +64,24 @@ def curves(rows):
         if task in runs[key][experience]:
             raise ValueError(f"duplicate rows for run {key}")
         runs[key][experience][task] = r
+    return runs
+
+
+def curves(rows):
+    """One entry per run and experience: stream accuracy and forgetting so far.
+
+    Experience e must hold exactly the tasks 0 .. e-1. A run's entries stop before
+    the first experience that is missing or has other tasks, because later values
+    would be computed from partial data.
+    """
     out = []
-    for (benchmark, method, seed), steps in sorted(runs.items()):
+    for (benchmark, method, seed), steps in sorted(_runs(rows).items()):
         history = []
-        for experience in sorted(steps):
-            tasks = [steps[experience][t] for t in sorted(steps[experience])]
+        for experience in range(1, max(steps) + 1):
+            found = steps.get(experience, {})
+            if set(found) != set(range(experience)):
+                break
+            tasks = [found[t] for t in range(experience)]
             history.append([float(t["accuracy"]) for t in tasks])
             out.append(
                 {
@@ -96,11 +109,11 @@ def summarize(rows):
     for point in curves(rows):
         last[point["benchmark"], point["method"], point["seed"]] = point
     groups = defaultdict(list)
-    for (benchmark, method, _), point in last.items():
-        groups[benchmark, method].append(point)
+    for key in _runs(rows):  # a run without any usable experience still counts
+        groups[key[0], key[1]].append(last.get(key))
     out = []
     for (benchmark, method), points in sorted(groups.items()):
-        done = [p for p in points if p["complete"]]
+        done = [p for p in points if p is not None and p["complete"]]
         row = {
             "benchmark": benchmark,
             "method": method,
