@@ -1,60 +1,55 @@
 name: Compare
 
+# Expensive: hours of CIFAR-100 training. It runs automatically on pushes to main,
+# never for pull requests or other branches (tests.yml covers those).
 on:
   push:
-  workflow_dispatch:
-    inputs:
-      benchmark:
-        type: choice
-        options: [split_cifar100, split_digits]
-        default: split_cifar100
-      seeds:
-        description: JSON list
-        default: "[0,1,2,3,4]"
-      methods:
-        description: 'JSON list from "er", "total", "per_chunk_no_skills"'
-        default: '["er","per_chunk_no_skills"]'
-      split:
-        description: 'val for tuning, test for the final comparison'
-        type: choice
-        options: [test, val]
-        default: test
-      er_args:
-        description: 'extra ER flags, e.g. --er-lr 0.03'
-        default: ''
-      total_args:
-        description: 'extra Skill Memory flags, e.g. --epochs 20 --lr 0.03'
-        default: ''
+    branches:
+      - main
 
 permissions:
   contents: read
 
+# The experiment is defined here: edit these values to change it.
 env:
-  BENCHMARK: ${{ inputs.benchmark || 'split_cifar100' }}
-  # digits has only 1330 training samples, so it gets a smaller budget
-  MEMORY: ${{ (inputs.benchmark || 'split_cifar100') == 'split_digits' && '200' || '2000' }}
-  SEEDS: ${{ inputs.seeds || '[0,1,2,3,4]' }}
-  METHODS: ${{ inputs.methods || '["er","per_chunk_no_skills"]' }}
+  BENCHMARK: split_cifar100
+  SEEDS: "[0,1,2,3,4]"
+  # "er", "per_chunk_no_skills" or "total" (Skill Memory at ER's memory size)
+  METHODS: '["er","per_chunk_no_skills"]'
+  MEMORY: "2000"
+  # "val" for tuning, "test" for the final comparison
+  SPLIT: test
+  # Learning rates of the v0.4.1 runs, set here so that package defaults cannot
+  # change them.
+  ER_LR: "0.1"
+  SKILL_MEMORY_LR: "0.0598728574654861"
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    outputs:
+      seeds: ${{ steps.plan.outputs.seeds }}
+      methods: ${{ steps.plan.outputs.methods }}
     steps:
+      # a matrix cannot read env, so it gets the lists through job outputs
+      - id: plan
+        run: |
+          echo "seeds=$SEEDS" >> "$GITHUB_OUTPUT"
+          echo "methods=$METHODS" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: pip install ".[dev,digits]"
       - run: pytest -q
-      - if: env.BENCHMARK == 'split_cifar100'
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with: {path: data, key: cifar100-v1}
-      - if: env.BENCHMARK == 'split_cifar100'
-        run: |
+      - run: |
           python - <<'PY'
           from skill_memory.data import load
           bm = load('split_cifar100', download=True)  # official archive, MD5 checked
-          assert len(bm.x_train) == 50000 and len(bm.x_test) == 10000 and bm.num_classes == 100, \
-              'this is not the full CIFAR-100 dataset'
+          assert bm.x_train.shape == (50000, 3, 32, 32), bm.x_train.shape
+          assert bm.x_test.shape == (10000, 3, 32, 32), bm.x_test.shape
+          assert bm.num_classes == 100, bm.num_classes
           print('CIFAR-100:', bm.x_train.shape, bm.x_test.shape)
           PY
 
@@ -65,34 +60,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        method: ${{ fromJSON(inputs.methods || '["er","per_chunk_no_skills"]') }}
-        seed: ${{ fromJSON(inputs.seeds || '[0,1,2,3,4]') }}
+        method: ${{ fromJSON(needs.prepare.outputs.methods) }}
+        seed: ${{ fromJSON(needs.prepare.outputs.seeds) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: pip install ".[digits]"
-      - if: env.BENCHMARK == 'split_cifar100'
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with: {path: data, key: cifar100-v1}
       - name: Run
         timeout-minutes: 350   # leaves time to upload partial results
         env:
           METHOD: ${{ matrix.method }}
           SEED: ${{ matrix.seed }}
-          SPLIT: ${{ inputs.split || 'test' }}
-          ER_ARGS: ${{ inputs.er_args }}
-          TOTAL_ARGS: ${{ inputs.total_args }}
         run: |
           case "$METHOD" in
-            er)    args="--method er $ER_ARGS" ;;
-            total) args="--retention total $TOTAL_ARGS" ;;
+            er)
+              args=(--method er --lr "$ER_LR") ;;
+            total)
+              args=(--method skill_memory --retention total --lr "$SKILL_MEMORY_LR") ;;
             # skills never change predictions, so skipping them saves time
-            per_chunk_no_skills) args="--retention per_chunk --no-skills" ;;
+            per_chunk_no_skills)
+              args=(--method skill_memory --retention per_chunk --no-skills --lr "$SKILL_MEMORY_LR") ;;
             *) echo "unknown method $METHOD"; exit 1 ;;
           esac
-          python -m skill_memory $args --benchmark "$BENCHMARK" --memory "$MEMORY" \
-            --seeds "$SEED" --split "$SPLIT" --download --out results
+          python -m skill_memory "${args[@]}" --benchmark "$BENCHMARK" \
+            --memory "$MEMORY" --seeds "$SEED" --split "$SPLIT" --download --out results
       - if: always()
         uses: actions/upload-artifact@v4
         with:

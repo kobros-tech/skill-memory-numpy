@@ -1,4 +1,9 @@
-"""Minimal NumPy layers, matching torch.nn defaults (init, BatchNorm, plain SGD).
+# Copyright (c) 2026 Mohamed Alkobrosli
+# SPDX-License-Identifier: MIT
+
+"""Minimal NumPy layers and the two bundled models.
+
+Strategies never import this module; they use ``skill_memory.interface``.
 
 Images are (N, C, H, W) at the public interface and NHWC internally.
 """
@@ -32,8 +37,10 @@ class Layer:
 class Linear(Layer):
     def __init__(self, n_in, n_out, rng):
         super().__init__()
-        self.params = {"w": _uniform(rng, (n_out, n_in), n_in),
-                       "b": _uniform(rng, (n_out,), n_in)}
+        self.params = {
+            "w": _uniform(rng, (n_out, n_in), n_in),
+            "b": _uniform(rng, (n_out,), n_in),
+        }
 
     def forward(self, x, train):
         self.x = x if train else None
@@ -73,9 +80,9 @@ class Conv2d(Layer):
         dx = np.zeros(padded_shape, DTYPE)
         for i in range(k):
             for j in range(k):
-                dx[:, i:i + s * h:s, j:j + s * w:s] += dcols[..., i, j]
+                dx[:, i : i + s * h : s, j : j + s * w : s] += dcols[..., i, j]
         self.cache = None
-        return dx[:, p:dx.shape[1] - p, p:dx.shape[2] - p]
+        return dx[:, p : dx.shape[1] - p, p : dx.shape[2] - p]
 
 
 class BatchNorm(Layer):
@@ -106,6 +113,7 @@ class BatchNorm(Layer):
 
     def backward(self, dy):
         xhat, std = self.cache
+
         def total(a):
             return a.sum((0, 1, 2), dtype=np.float64).astype(a.dtype)
 
@@ -119,8 +127,12 @@ class BatchNorm(Layer):
 class BasicBlock(Layer):
     def __init__(self, c_in, c_out, stride, rng):
         super().__init__()
-        self.children = [Conv2d(c_in, c_out, 3, stride, rng), BatchNorm(c_out),
-                         Conv2d(c_out, c_out, 3, 1, rng), BatchNorm(c_out)]
+        self.children = [
+            Conv2d(c_in, c_out, 3, stride, rng),
+            BatchNorm(c_out),
+            Conv2d(c_out, c_out, 3, 1, rng),
+            BatchNorm(c_out),
+        ]
         self.has_projection = stride != 1 or c_in != c_out
         if self.has_projection:
             self.children += [Conv2d(c_in, c_out, 1, stride, rng), BatchNorm(c_out)]
@@ -130,7 +142,9 @@ class BasicBlock(Layer):
         h = c[1].forward(c[0].forward(x, train), train)
         self.m1 = h > 0
         h = c[3].forward(c[2].forward(h * self.m1, train), train)
-        h = h + (c[5].forward(c[4].forward(x, train), train) if self.has_projection else x)
+        h = h + (
+            c[5].forward(c[4].forward(x, train), train) if self.has_projection else x
+        )
         self.m2 = h > 0
         return h * self.m2
 
@@ -142,55 +156,77 @@ class BasicBlock(Layer):
         return d + (c[4].backward(c[5].backward(dy)) if self.has_projection else dy)
 
 
-class Model(Layer):
-    """Shared state handling and the SGD step."""
+class SGDModel(Layer):
+    """A NumPy network that implements ``skill_memory.Model`` with plain SGD."""
 
     num_classes: int
-    active = None  # optional bool mask of output units that take part in training
 
-    def state(self):
-        return {name + key: value.copy()
-                for name, mod in self.modules()
-                for store in (mod.params, mod.buffers)
-                for key, value in store.items()}
+    def __init__(self, lr):
+        super().__init__()
+        if not (np.isfinite(lr) and lr >= 0):
+            raise ValueError("lr must be a finite non-negative number")
+        self.lr = lr
 
-    def load_state(self, state):
-        for name, mod in self.modules():
-            for store in (mod.params, mod.buffers):
-                for key in store:
-                    value = state[name + key]
-                    if value.shape != store[key].shape:
-                        raise ValueError(f"shape mismatch for {name + key}")
-                    store[key] = np.array(value, DTYPE)
+    def get_state(self):
+        return {
+            name + key: value.copy()
+            for name, mod in self.modules()
+            for store in (mod.params, mod.buffers)
+            for key, value in store.items()
+        }
+
+    def set_state(self, state):
+        slots = [
+            (store, key, name + key)
+            for name, mod in self.modules()
+            for store in (mod.params, mod.buffers)
+            for key in store
+        ]
+        if {full for _, _, full in slots} != set(state):
+            raise ValueError("state keys do not match this model")
+        for store, key, full in slots:  # check everything before changing anything
+            if state[full].shape != store[key].shape:
+                raise ValueError(f"shape mismatch for {full}")
+        for store, key, full in slots:
+            store[key] = np.array(state[full], DTYPE)
 
     def save(self, path):
-        np.savez(path, **self.state())
+        np.savez(path, **self.get_state())
 
     def load(self, path):
         with np.load(path, allow_pickle=False) as data:
-            self.load_state(data)
+            self.set_state({key: data[key] for key in data.files})
 
-    def train_step(self, x, y, lr):
+    def learn(self, x, y, *, classes=None):
+        """One SGD step. Outputs outside ``classes`` receive no gradient."""
         logits = self.forward(x, train=True)
-        if self.active is None:
+        if classes is None:
             loss, dlogits = cross_entropy(logits, y)
-        else:  # inactive units get a constant logit, so no gradient
-            loss, dlogits = cross_entropy(np.where(self.active, logits, -1000.0), y)
-            dlogits = dlogits * self.active
+        else:
+            active = np.zeros(self.num_classes, bool)
+            active[classes] = True
+            loss, dlogits = cross_entropy(np.where(active, logits, -1000.0), y)
+            dlogits = dlogits * active
         self.backward(dlogits)
         for _, mod in self.modules():
             for key, grad in mod.grads.items():
-                mod.params[key] -= lr * grad
+                mod.params[key] -= self.lr * grad
         return loss
 
     def logits(self, x, batch_size=128):
-        return np.concatenate([self.forward(x[i:i + batch_size], train=False)
-                               for i in range(0, len(x), batch_size)])
+        return np.concatenate(
+            [
+                self.forward(x[i : i + batch_size], train=False)
+                for i in range(0, len(x), batch_size)
+            ]
+        )
 
 
-class MLP(Model):
-    def __init__(self, n_in, num_classes, hidden=64, rng=None):
-        super().__init__()
+class MLP(SGDModel):
+    """One hidden ReLU layer. Inputs of any shape with ``n_in`` values each."""
+
+    def __init__(self, n_in, num_classes, hidden=64, *, lr=0.1, rng=None):
+        super().__init__(lr)
         rng = rng or np.random.default_rng()
         self.num_classes = num_classes
         self.children = [Linear(n_in, hidden, rng), Linear(hidden, num_classes, rng)]
@@ -204,23 +240,31 @@ class MLP(Model):
         return self.children[0].backward(self.children[1].backward(dy) * self.mask)
 
 
-class SlimResNet18(Model):
-    """The slim ResNet-18 used by ocl_survey (GEM paper). Inputs 32, 64 or 84 px."""
+class SlimResNet18(SGDModel):
+    """The slim ResNet-18 from the GEM paper. Inputs 32, 64 or 84 px."""
 
-    def __init__(self, num_classes, in_channels=3, image_size=32, nf=20, rng=None):
-        super().__init__()
+    def __init__(
+        self, num_classes, in_channels=3, image_size=32, nf=20, *, lr=0.1, rng=None
+    ):
+        super().__init__(lr)
         if image_size not in (32, 64, 84):
             raise ValueError("image_size must be 32, 64 or 84")
         rng = rng or np.random.default_rng()
         self.num_classes = num_classes
         blocks, c = [], nf
         for i, width in enumerate((nf, 2 * nf, 4 * nf, 8 * nf)):
-            blocks += [BasicBlock(c, width, 1 if i == 0 else 2, rng),
-                       BasicBlock(width, width, 1, rng)]
+            blocks += [
+                BasicBlock(c, width, 1 if i == 0 else 2, rng),
+                BasicBlock(width, width, 1, rng),
+            ]
             c = width
         features = 8 * nf * (1 if image_size == 32 else 4)
-        self.children = [Conv2d(in_channels, nf, 3, 1, rng), BatchNorm(nf),
-                         *blocks, Linear(features, num_classes, rng)]
+        self.children = [
+            Conv2d(in_channels, nf, 3, 1, rng),
+            BatchNorm(nf),
+            *blocks,
+            Linear(features, num_classes, rng),
+        ]
 
     def forward(self, x, train):
         h = np.ascontiguousarray(x.transpose(0, 2, 3, 1), DTYPE)
@@ -232,7 +276,7 @@ class SlimResNet18(Model):
         n, height, width, c = h.shape
         ph, pw = height // 4, width // 4
         self.pool_shape = h.shape
-        h = h[:, :ph * 4, :pw * 4].reshape(n, ph, 4, pw, 4, c).mean((2, 4))
+        h = h[:, : ph * 4, : pw * 4].reshape(n, ph, 4, pw, 4, c).mean((2, 4))
         self.flat_shape = h.shape
         return self.children[-1].forward(h.transpose(0, 3, 1, 2).reshape(n, -1), train)
 
@@ -240,7 +284,7 @@ class SlimResNet18(Model):
         n, ph, pw, c = self.flat_shape
         d = self.children[-1].backward(dy).reshape(n, c, ph, pw).transpose(0, 2, 3, 1)
         full = np.zeros(self.pool_shape, DTYPE)
-        full[:, :ph * 4, :pw * 4] = np.repeat(np.repeat(d, 4, 1), 4, 2) / 16
+        full[:, : ph * 4, : pw * 4] = np.repeat(np.repeat(d, 4, 1), 4, 2) / 16
         for block in reversed(self.children[2:-1]):
             full = block.backward(full)
         full = full * self.mask
