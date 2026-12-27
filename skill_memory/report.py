@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 
+from . import artifacts
 from .protocol import average_forgetting
 
 FIELDS = [
@@ -130,6 +132,28 @@ def summarize(rows):
     return out
 
 
+def _diagnostics(inputs, rows, out):
+    """Write the trace tables into ``out``; return their part of the summary."""
+    paths = []
+    for item in map(Path, inputs):
+        if item.is_dir():
+            paths += sorted(item.rglob("trace_*.json"))
+        else:  # a run CSV: take the trace written beside it
+            beside = item.with_name("trace_" + item.stem.removeprefix("run_") + ".json")
+            paths += [beside] if beside.exists() else []
+    traces = artifacts.load(paths)
+    for name, table in artifacts.tables(traces, curves(rows)).items():
+        write(out / name, table, artifacts.COLUMNS[name])
+    for name in ("configuration", "environment"):
+        entries = [{**{k: t[k] for k in artifacts.KEY}, name: t[name]} for t in traces]
+        (out / f"{name}.json").write_text(
+            json.dumps(entries, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    traced = {tuple(str(t[k]) for k in artifacts.KEY) for t in traces}
+    missing = sum(tuple(map(str, key)) not in traced for key in _runs(rows))
+    return artifacts.findings(traces, missing)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="skill_memory.report")
     parser.add_argument("runs", nargs="+", help="run CSV files or folders of them")
@@ -162,8 +186,9 @@ def main(argv=None):
         return f"{row[key]} ± {std}" if std != "" else str(row[key])
 
     lines += ["| " + " | ".join(cell(r, h) for h in header) + " |" for r in table]
-    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
+    text = "\n".join(lines) + "\n" + _diagnostics(args.runs, rows, out)
+    (out / "summary.md").write_text(text, encoding="utf-8")
+    print(text)
     complete = sum(r["complete_runs"] for r in table)
     if args.expect_runs is not None and complete < args.expect_runs:
         sys.exit(f"only {complete} of {args.expect_runs} expected runs completed")

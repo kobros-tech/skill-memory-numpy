@@ -11,6 +11,7 @@ Both own their memory and learning policy, and reach models only through
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,7 @@ from .decision import can_reuse, find_best_skill
 from .errors import CapacityError
 from .interface import Model, ModelFactory, copy_state, scores
 from .memory import SampleMemory, SkillMemory, positive_int
+from .trace import Trace
 
 Augment = Callable[[np.ndarray, np.random.Generator], np.ndarray]
 Preprocess = Callable[[np.ndarray], np.ndarray]
@@ -29,6 +31,12 @@ class _Rehearsal:
 
     num_classes: int
     sample_shape: tuple[int, ...] | None = None
+    trace: Trace | None = None  # optional diagnostics, see trace.py
+
+    def _timed(self, operation: str, samples: int = 0):
+        if self.trace is None:
+            return nullcontext()
+        return self.trace.time(operation, samples)
 
     def __init__(self, augment: Augment | None, preprocess: Preprocess | None):
         if augment is not None and preprocess is None:
@@ -80,10 +88,11 @@ class _Rehearsal:
         x = self._check_x(x)
         if not len(x):
             return np.empty(0, np.int64)
-        model = self._classifier()
-        inputs = x if self._preprocess is None else self._preprocess(x)
-        seen = np.array(sorted(self.seen_classes))
-        return seen[scores(model, inputs)[:, seen].argmax(1)]
+        model = self._classifier()  # timed as consolidation, not evaluation
+        with self._timed("classifier_evaluation", len(x)):
+            inputs = x if self._preprocess is None else self._preprocess(x)
+            seen = np.array(sorted(self.seen_classes))
+            return seen[scores(model, inputs)[:, seen].argmax(1)]
 
 
 class SkillMemoryLearner(_Rehearsal):
@@ -159,6 +168,7 @@ class SkillMemoryLearner(_Rehearsal):
         self.completed_classes: set[int] = set()
         self.current_classes: set[int] = set()
         self.decisions: list[tuple[int, str, int]] = []
+        self._probed: tuple[set[int], list[dict]] = (set(), [])  # for trace
         self.model: Model | None = None
 
         factory = skill_model_factory or model_factory
@@ -182,11 +192,14 @@ class SkillMemoryLearner(_Rehearsal):
             self.skill_rng.bit_generator.state,
             len(self.decisions),
         )
+        if self.trace is not None:
+            traced = len(self.trace.decisions), self.trace.continuations
         try:
             for c in classes:
                 xc = x[y == c]
                 if self.use_skills:
-                    self._skill_step(c, xc)
+                    with self._timed("skill_subsystem", len(xc)):
+                        self._skill_step(c, xc)
                 self.memory.add(xc, c)
         except BaseException:
             memory, skills, rng_state, n_decisions = saved
@@ -194,6 +207,9 @@ class SkillMemoryLearner(_Rehearsal):
             self.skills.restore(skills)
             self.skill_rng.bit_generator.state = rng_state
             del self.decisions[n_decisions:]
+            if self.trace is not None:  # timings stay: that work did happen
+                del self.trace.decisions[traced[0] :]
+                self.trace.continuations = traced[1]
             raise
         self.sample_shape = x.shape[1:]
         self.samples_seen += len(y)
@@ -205,6 +221,8 @@ class SkillMemoryLearner(_Rehearsal):
         """Mark a task boundary: classes seen so far become eligible for reuse."""
         self.completed_classes |= self.current_classes
         self.current_classes = set()
+        if self.trace is not None:
+            self.trace.task += 1
 
     def _train_skill(self, xc: np.ndarray, c: int) -> None:
         for _ in range(self.skill_epochs):
@@ -216,30 +234,63 @@ class SkillMemoryLearner(_Rehearsal):
 
     def _skill_step(self, c: int, xc: np.ndarray) -> None:
         skill = self.skills.class_to_skill.get(c)
-        if skill is None:
-            best = find_best_skill(self._probe(c, xc), self.margin, self.floor)
+        new_class = skill is None
+        checked: list[dict] = []
+        if new_class:
+            self._probed = (set(), [])
+            with self._timed("skill_probe"):
+                checked = self._probe(c, xc)
+            best = find_best_skill(checked, self.margin, self.floor)
             skill = None if best is None else best["skill"]
             decision = "scratch" if best is None else "reuse"
         else:
             decision = "reuse"
+        n_skills = len(self.skills)  # before this class adds one
         if skill is None and len(self.skills) >= self.skills.max_skills:
             raise CapacityError(
                 f"class {c} needs a new skill but all {self.skills.max_skills} are used"
             )
         if skill is not None and not self.mutable:  # keep the snapshot as it is
             self.skills.assign(skill, c)
-            self.decisions.append((c, decision, skill))
-            return
-        self._worker.set_state(
-            copy_state(self._initial_state) if skill is None else self.skills.get(skill)
-        )
-        self._train_skill(xc, c)
-        if skill is None:
-            skill = self.skills.add(self._worker.get_state(), c)
         else:
-            self.skills.assign(skill, c)
-            self.skills.update(skill, self._worker.get_state())
+            with self._timed("skill_state_copy"):
+                self._worker.set_state(
+                    copy_state(self._initial_state)
+                    if skill is None
+                    else self.skills.get(skill)
+                )
+            with self._timed("skill_training", len(xc) * self.skill_epochs):
+                self._train_skill(xc, c)
+            with self._timed("skill_state_copy"):
+                state = self._worker.get_state()
+            with self._timed("skill_state_store"):
+                if skill is None:
+                    skill = self.skills.add(state, c)
+                else:
+                    self.skills.assign(skill, c)
+                    self.skills.update(skill, state)
         self.decisions.append((c, decision, skill))
+        if self.trace is None:
+            return
+        if not new_class:
+            self.trace.continuations += 1
+            return
+        eligible, scored = self._probed
+        self.trace.decision(
+            c,
+            decision,
+            skill,
+            n_skills=n_skills,
+            classes_seen=len(self.skills.class_to_skill),
+            skills_after=len(self.skills),
+            skill_bytes_after=self.skills.nbytes(),
+            eligible=eligible,
+            scored=scored,
+            checked=checked,
+            max_candidates=self.max_candidates,
+            score_floor=self.floor,
+            margin=self.margin,
+        )
 
     def _score(self, x: np.ndarray, c: int) -> tuple[float, float]:
         """Geometric mean probability of class ``c``, and top-1 accuracy."""
@@ -267,12 +318,15 @@ class SkillMemoryLearner(_Rehearsal):
             for skill, classes in enumerate(self.skills.classes)
             if classes <= self.completed_classes
         }
+        self._probed = (eligible, [])
         if not eligible:  # e.g. the whole first experience
             return []
         candidates: list[dict[str, Any]] = []
         for skill in range(len(self.skills)):
-            self._worker.set_state(self.skills.get(skill))
-            score, accuracy = self._score(new_x, c)
+            with self._timed("skill_state_copy"):
+                self._worker.set_state(self.skills.get(skill))
+            with self._timed("new_class_scoring", len(new_x)):
+                score, accuracy = self._score(new_x, c)
             candidates.append(
                 {
                     "skill": skill,
@@ -282,6 +336,7 @@ class SkillMemoryLearner(_Rehearsal):
                 }
             )
         candidates.sort(key=lambda r: (r["new_score"], r["new_accuracy"]), reverse=True)
+        self._probed = (eligible, candidates)
         shortlist = [
             r
             for r in candidates[: self.max_candidates]  # None checks every skill
@@ -293,7 +348,8 @@ class SkillMemoryLearner(_Rehearsal):
         for r in shortlist:
             old = sorted(self.skills.classes[r["skill"]])
             if can_win:
-                self._worker.set_state(self.skills.get(r["skill"]))
+                with self._timed("skill_state_copy"):
+                    self._worker.set_state(self.skills.get(r["skill"]))
             accuracies = []
             for o in old:  # old data comes from the sample memory only
                 stored = self.memory.items[o]
@@ -301,7 +357,8 @@ class SkillMemoryLearner(_Rehearsal):
                 old_x = np.stack([stored[i] for i in pick])
                 inputs = self._train_inputs(old_x, self.skill_rng)  # draws always
                 if can_win:
-                    accuracies.append(self._score(inputs, o)[1])
+                    with self._timed("old_class_safety", len(inputs)):
+                        accuracies.append(self._score(inputs, o)[1])
             if can_win:
                 results.append({**r, "old_accuracy": min(accuracies)})
         return results
@@ -323,11 +380,12 @@ class SkillMemoryLearner(_Rehearsal):
         model = self.model_factory(rng)
         if model.num_classes != self.num_classes:
             raise ValueError("classifier and skill models disagree on num_classes")
-        for _ in range(self.epochs):
-            order = rng.permutation(len(y))
-            for i in range(0, len(y), self.batch_size):
-                pick = order[i : i + self.batch_size]
-                model.learn(self._train_inputs(x[pick], rng), y[pick])
+        with self._timed("classifier_consolidation", len(y)):
+            for _ in range(self.epochs):
+                order = rng.permutation(len(y))
+                for i in range(0, len(y), self.batch_size):
+                    pick = order[i : i + self.batch_size]
+                    model.learn(self._train_inputs(x[pick], rng), y[pick])
         self.model = model
         return self
 
@@ -383,13 +441,14 @@ class ERLearner(_Rehearsal):
         )
         try:
             seen = np.array(sorted(self.seen_classes.union(classes)))
-            for _ in range(self.epochs):
-                bx, by = self._train_inputs(x, self.rng), y
-                if len(self.memory):
-                    rx, ry = self.memory.draw(self.rng, self.batch_size)
-                    bx = np.concatenate([bx, self._train_inputs(rx, self.rng)])
-                    by = np.concatenate([by, ry])
-                self.model.learn(bx, by, classes=seen)
+            with self._timed("online_training", len(y)):
+                for _ in range(self.epochs):
+                    bx, by = self._train_inputs(x, self.rng), y
+                    if len(self.memory):
+                        rx, ry = self.memory.draw(self.rng, self.batch_size)
+                        bx = np.concatenate([bx, self._train_inputs(rx, self.rng)])
+                        by = np.concatenate([by, ry])
+                    self.model.learn(bx, by, classes=seen)
             for c in classes:
                 self.memory.add(x[y == c], c)  # raw, re-augmented at every replay
         except BaseException:

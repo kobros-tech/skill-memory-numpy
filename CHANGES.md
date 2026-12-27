@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added optional tracing (`learner.trace`), diagnostic artifacts and
+  `--score-floor`. Learning is unchanged.
+- The compare workflow also runs a one-seed skill diagnostic (`diagnose`).
 - The skill probe no longer runs models whose output cannot change the decision.
   Decisions, skill states, random streams and predictions are unchanged. Errors
   such as non-finite output in a skipped evaluation are no longer raised there.

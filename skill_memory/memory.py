@@ -53,6 +53,10 @@ class SkillMemory:
         """A copy of the stored state."""
         return copy_state(self.states[skill])
 
+    def nbytes(self) -> int:
+        """Array bytes of all stored states, without Python object overhead."""
+        return sum(v.nbytes for state in self.states for v in state.values())
+
     def snapshot(self) -> tuple:
         # Stored arrays are replaced, never edited, so shallow copies suffice.
         return (

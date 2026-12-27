@@ -83,7 +83,8 @@ benchmark takes hours.
 [`.github/workflows/compare.yml`](.github/workflows/compare.yml) trains every
 method on every seed in parallel and uploads one artifact,
 `comparison-<benchmark>-<run number>`, with `results.csv`, `summary.csv` and
-`summary.md`. It fails if a run does not finish. It runs automatically on pushes to
+`summary.md`, plus diagnostic tables (see
+[docs/artifacts.md](docs/artifacts.md)). It fails if a run does not finish. It runs automatically on pushes to
 `main`, not for pull requests.
 
 It runs CIFAR-100, seeds 0 to 4, and the methods `er` and

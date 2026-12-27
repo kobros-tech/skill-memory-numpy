@@ -14,9 +14,12 @@ permissions:
 env:
   BENCHMARK: split_cifar100
   SEEDS: "[0,1,2,3,4]"
-  # "er", "per_chunk_no_skills" or "total" (Skill Memory at ER's memory size)
+  # "er", "per_chunk_no_skills", "total" (Skill Memory at ER's memory size) or
+  # "scratch_only" (see docs/artifacts.md)
   METHODS: '["er","per_chunk_no_skills"]'
   MEMORY: "2000"
+  # the one seed of the skill diagnostic (job "diagnose")
+  DIAGNOSTIC_SEED: "0"
   # "val" for tuning, "test" for the final comparison
   SPLIT: test
   # Learning rates of the v0.4.1 runs, set here so that package defaults cannot
@@ -80,6 +83,9 @@ jobs:
               args=(--method er --lr "$ER_LR") ;;
             total)
               args=(--method skill_memory --retention total --lr "$SKILL_MEMORY_LR") ;;
+            # diagnostic only, not in METHODS: as "total", but no cross-class reuse
+            scratch_only)
+              args=(--method skill_memory --retention total --score-floor 1 --lr "$SKILL_MEMORY_LR") ;;
             # skills never change predictions, so skipping them saves time
             per_chunk_no_skills)
               args=(--method skill_memory --retention per_chunk --no-skills --lr "$SKILL_MEMORY_LR") ;;
@@ -91,8 +97,46 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: run-${{ matrix.method }}-${{ matrix.seed }}
-          path: results/run_*.csv
+          path: |
+            results/run_*.csv
+            results/trace_*.json
           retention-days: 7
+
+  # Skill decisions on the benchmark itself: one seed of "total", on its own so
+  # that it neither changes nor blocks the comparison. Traces are written after
+  # every experience, so a run that hits the time limit still reports partly.
+  diagnose:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ".[digits]"
+      - uses: actions/cache@v4
+        with: {path: data, key: cifar100-v1}
+      - name: Run
+        timeout-minutes: 340   # leaves time to report partial results
+        run: |
+          python -m skill_memory --method skill_memory --retention total \
+            --lr "$SKILL_MEMORY_LR" --benchmark "$BENCHMARK" --memory "$MEMORY" \
+            --seeds "$DIAGNOSTIC_SEED" --split "$SPLIT" --download --out results
+      - name: Report
+        if: always()
+        run: |
+          status=0
+          python -m skill_memory.report results --out diagnostics --expect-runs 1 || status=$?
+          [ -f diagnostics/summary.md ] && cat diagnostics/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ env.BENCHMARK }}-${{ github.run_number }}
+          path: |
+            diagnostics/
+            results/trace_*.json
+          retention-days: 90
 
   compare:
     needs: run
