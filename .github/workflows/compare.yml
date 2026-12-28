@@ -5,7 +5,7 @@ name: Compare
 on:
   push:
     branches:
-      - main
+      - perf/prune-skill-probe
 
 permissions:
   contents: read
