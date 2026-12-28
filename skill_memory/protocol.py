@@ -9,8 +9,6 @@ import time
 
 import numpy as np
 
-from .trace import Outcome, Trace
-
 
 def average_forgetting(history):
     """Mean over all seen tasks of (best accuracy so far - current accuracy)."""
@@ -63,16 +61,7 @@ def run_protocol(
         learner.end_experience()
         tests.append(test[:test_limit])
         learner.consolidate()
-        trace = getattr(learner, "trace", None)
-        outcome = Outcome(t + 1) if isinstance(trace, Trace) else None
-        correct = []
-        for i in tests:
-            predictions, labels = learner.predict(x_eval[i]), y_eval[i]
-            correct.append(predictions == labels)
-            if outcome is not None:
-                outcome.add(predictions, labels)
-        if outcome is not None:
-            trace.outcomes.append(outcome.result())
+        correct = [learner.predict(x_eval[i]) == y_eval[i] for i in tests]
         history.append([float(c.mean()) for c in correct])
         accuracy = float(np.concatenate(correct).mean())
         if on_experience:  # called after every experience, so partial runs survive

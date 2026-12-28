@@ -9,7 +9,7 @@ package's models. The strategy is the same one that drives the MLP.
 
 import numpy as np
 
-from skill_memory import SkillMemoryLearner, check_model
+from skill_memory import RetrainLearner, check_model
 
 
 class NearestMean:
@@ -47,7 +47,7 @@ x = centers[y] + rng.normal(size=(len(y), 16))
 
 check_model(factory, x[::50], y[::50])  # fail early if the contract is broken
 
-learner = SkillMemoryLearner(factory, total=40, epochs=1, seed=0)
+learner = RetrainLearner(factory, total=40, epochs=1, seed=0)
 for start in range(0, len(y), 10):
     learner.learn_chunk(x[start : start + 10], y[start : start + 10])
     if (start + 10) % 200 == 0:

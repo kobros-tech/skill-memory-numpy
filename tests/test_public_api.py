@@ -13,7 +13,7 @@ from conftest import FACTORIES, toy_benchmark
 import skill_memory
 import skill_memory.__main__ as cli
 from skill_memory import (
-    SkillMemoryLearner,
+    RetrainLearner,
     average_forgetting,
     report,
     run_protocol,
@@ -40,7 +40,7 @@ def test_forgetting_definition():
 
 def test_test_data_cannot_influence_training():
     def state(bm):
-        learner = SkillMemoryLearner(
+        learner = RetrainLearner(
             FACTORIES["softmax"], augment=bm.augment, preprocess=bm.normalize
         )
         run_protocol(learner, bm, log=lambda _: None)
@@ -55,7 +55,7 @@ def test_test_data_cannot_influence_training():
 @pytest.mark.parametrize("kwargs", [{"chunk_size": 0}, {"test_limit": 0}])
 def test_protocol_rejects_bad_settings(toy, kwargs):
     with pytest.raises(ValueError):
-        run_protocol(SkillMemoryLearner(FACTORIES["mlp"]), toy, **kwargs)
+        run_protocol(RetrainLearner(FACTORIES["mlp"]), toy, **kwargs)
 
 
 def test_validation_split_never_reads_test_data(tmp_path, monkeypatch):
@@ -80,7 +80,7 @@ def test_validation_split_never_reads_test_data(tmp_path, monkeypatch):
         ["--method", "er"],
         ["--retention", "total"],
         ["--retention", "per_chunk"],
-        ["--retention", "per_class", "--no-skills"],
+        ["--retention", "per_class"],
     ],
 )
 def test_command_line(tmp_path, monkeypatch, flags):
@@ -93,7 +93,7 @@ def test_command_line(tmp_path, monkeypatch, flags):
 def test_configurations_get_separate_labels(tmp_path, monkeypatch):
     """Runs with different settings must never be averaged together."""
     monkeypatch.setattr(cli, "load", lambda *_: toy_benchmark())
-    per_chunk = ["--retention", "per_chunk", "--no-skills"]
+    per_chunk = ["--retention", "per_chunk"]
     for flags in (
         ["--method", "er"],
         ["--method", "er", "--lr", "0.03"],

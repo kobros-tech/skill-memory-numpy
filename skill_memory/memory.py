@@ -1,16 +1,13 @@
 # Copyright (c) 2026 Mohamed Alkobrosli
 # SPDX-License-Identifier: MIT
 
-"""Skill snapshots and the raw-sample rehearsal memory."""
+"""The raw-sample rehearsal memory."""
 
 from __future__ import annotations
-
-from collections.abc import Mapping
 
 import numpy as np
 
 from .errors import CapacityError
-from .interface import copy_state
 
 RETENTIONS = ("total", "per_class", "per_chunk")
 
@@ -19,57 +16,6 @@ def positive_int(name: str, value: object) -> int:
     if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     return int(value)
-
-
-class SkillMemory:
-    """Bounded store of independent model states, plus class -> skill."""
-
-    def __init__(self, max_skills: int = 200):
-        self.max_skills = positive_int("max_skills", max_skills)
-        self.states: list[dict[str, np.ndarray]] = []
-        self.classes: list[set[int]] = []
-        self.class_to_skill: dict[int, int] = {}
-
-    def add(self, state: Mapping[str, np.ndarray], class_id: int) -> int:
-        """Store a copy of ``state`` as a new skill owning ``class_id``."""
-        if len(self.states) >= self.max_skills:
-            raise CapacityError(f"skill memory is at capacity ({self.max_skills})")
-        if class_id in self.class_to_skill:
-            raise RuntimeError(f"class {class_id} already belongs to another skill")
-        self.states.append(copy_state(state))
-        self.classes.append(set())
-        self.assign(len(self.states) - 1, class_id)
-        return len(self.states) - 1
-
-    def assign(self, skill: int, class_id: int) -> None:
-        if self.class_to_skill.setdefault(class_id, skill) != skill:
-            raise RuntimeError(f"class {class_id} already belongs to another skill")
-        self.classes[skill].add(class_id)
-
-    def update(self, skill: int, state: Mapping[str, np.ndarray]) -> None:
-        self.states[skill] = copy_state(state)
-
-    def get(self, skill: int) -> dict[str, np.ndarray]:
-        """A copy of the stored state."""
-        return copy_state(self.states[skill])
-
-    def nbytes(self) -> int:
-        """Array bytes of all stored states, without Python object overhead."""
-        return sum(v.nbytes for state in self.states for v in state.values())
-
-    def snapshot(self) -> tuple:
-        # Stored arrays are replaced, never edited, so shallow copies suffice.
-        return (
-            list(self.states),
-            [set(c) for c in self.classes],
-            dict(self.class_to_skill),
-        )
-
-    def restore(self, snapshot: tuple) -> None:
-        self.states, self.classes, self.class_to_skill = snapshot
-
-    def __len__(self) -> int:
-        return len(self.states)
 
 
 class SampleMemory:

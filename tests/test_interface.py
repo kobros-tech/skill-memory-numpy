@@ -14,7 +14,7 @@ import skill_memory
 from skill_memory import (
     ERLearner,
     Model,
-    SkillMemoryLearner,
+    RetrainLearner,
     Strategy,
     check_model,
     run_protocol,
@@ -29,7 +29,7 @@ def test_every_model_satisfies_the_contract(factory):
     check_model(factory, X, Y)
 
 
-@pytest.mark.parametrize("strategy", [SkillMemoryLearner, ERLearner])
+@pytest.mark.parametrize("strategy", [RetrainLearner, ERLearner])
 def test_same_strategy_runs_every_model(factory, strategy):
     bm = toy_benchmark()
     learner = strategy(
@@ -41,7 +41,7 @@ def test_same_strategy_runs_every_model(factory, strategy):
     assert result["samples_retained"] == 80
 
 
-@pytest.mark.parametrize("strategy", [SkillMemoryLearner, ERLearner])
+@pytest.mark.parametrize("strategy", [RetrainLearner, ERLearner])
 def test_same_seed_gives_same_predictions(factory, strategy):
     bm = toy_benchmark()
     runs = []
@@ -54,7 +54,7 @@ def test_same_seed_gives_same_predictions(factory, strategy):
     np.testing.assert_array_equal(*runs)
 
 
-@pytest.mark.parametrize("module", ["learner", "memory", "decision", "interface"])
+@pytest.mark.parametrize("module", ["learner", "memory", "interface"])
 def test_strategy_code_does_not_import_a_model(module):
     path = Path(skill_memory.__file__).with_name(f"{module}.py")
     for node in ast.walk(ast.parse(path.read_text())):
@@ -87,7 +87,7 @@ class OnlyContract:
         self._model.set_state(state)
 
 
-@pytest.mark.parametrize("strategy", [SkillMemoryLearner, ERLearner])
+@pytest.mark.parametrize("strategy", [RetrainLearner, ERLearner])
 def test_strategies_use_only_the_declared_members(factory, strategy):
     learner = strategy(lambda rng: OnlyContract(factory(rng)))
     for label in range(4):
@@ -161,7 +161,7 @@ def test_check_model_rejects_missing_members_and_hidden_randomness():
         check_model(lambda rng: SoftmaxRegression(unseeded), X, Y)
 
 
-@pytest.mark.parametrize("strategy", [SkillMemoryLearner, ERLearner])
+@pytest.mark.parametrize("strategy", [RetrainLearner, ERLearner])
 def test_strategy_rejects_bad_model_output(strategy):
     learner = strategy(lambda rng: NotFinite())
     learner.learn_chunk(*chunk(0))

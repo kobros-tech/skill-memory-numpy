@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "skill-memory"
 dynamic = ["version"]
-description = "Continual learning in plain NumPy: Skill Memory and an experience-replay baseline for any model"
+description = "Rehearsal-based continual learning in plain NumPy: experience replay and retraining from memory, for any model"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

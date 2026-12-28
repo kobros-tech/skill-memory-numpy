@@ -19,20 +19,11 @@ inherit from anything.
   neither, it is exactly what you passed to the strategy. The strategy does not
   change its dtype or shape.
 - **Learning settings.** Learning rate, optimizer and loss belong to the model.
-  Skills and the classifier can use different settings:
-
-  ```python
-  SkillMemoryLearner(
-      lambda rng: MLP(64, 4, lr=0.05, rng=rng),
-      skill_model_factory=lambda rng: MLP(64, 4, lr=0.1, rng=rng),
-  )
-  ```
-
 - **Scores.** `softmax(logits)` is read as class probabilities. A probabilistic
   model can return log-probabilities. A model with no score for a class returns a
   large negative finite number, not `-inf`.
 - **`classes`.** `ERLearner` passes the ids of the classes seen so far.
-  `SkillMemoryLearner` passes nothing. You may ignore it.
+  `RetrainLearner` passes nothing. You may ignore it.
 - **State.** `get_state` must cover everything `learn` changes, including
   optimizer state and running statistics. `set_state` must copy, not alias, the
   arrays it receives.

@@ -1,11 +1,11 @@
 # Copyright (c) 2026 Mohamed Alkobrosli
 # SPDX-License-Identifier: MIT
 
-"""Skill Memory with the bundled MLP on a small synthetic stream."""
+"""Rehearse-and-retrain with the bundled MLP on a small synthetic stream."""
 
 import numpy as np
 
-from skill_memory import MLP, SkillMemoryLearner
+from skill_memory import MLP, RetrainLearner
 
 rng = np.random.default_rng(0)
 centers = rng.normal(0, 3, (4, 16))
@@ -16,7 +16,7 @@ def sample(classes, per_class):
     return centers[y] + rng.normal(size=(len(y), 16)), y
 
 
-learner = SkillMemoryLearner(
+learner = RetrainLearner(
     lambda rng: MLP(16, num_classes=4, lr=0.05, rng=rng), total=80, seed=0
 )
 

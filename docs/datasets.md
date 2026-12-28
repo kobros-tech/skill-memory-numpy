@@ -15,10 +15,10 @@
 
 ```python
 import numpy as np
-from skill_memory import SkillMemoryLearner, SlimResNet18, load
+from skill_memory import RetrainLearner, SlimResNet18, load
 
 bm = load("split_cifar10", "data", download=True)  # about 170 MB
-learner = SkillMemoryLearner(
+learner = RetrainLearner(
     lambda rng: SlimResNet18(bm.num_classes, rng=rng),
     augment=bm.augment,
     preprocess=bm.normalize,
