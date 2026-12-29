@@ -34,7 +34,8 @@ import `nn.py`; a test enforces this.
 
 `RetrainLearner` only stores samples while it learns. `consolidate()`, called by
 `predict` when the memory has changed, trains a new model on the whole memory. Its
-cost grows with the memory size.
+cost grows with the memory size. With `warm_start` the new model begins from the
+previous one's state.
 
 ## Memory
 
@@ -52,5 +53,5 @@ Samples are stored raw and augmented each time they are used.
 - **Reproducible:** the same seed, data, order and NumPy build give the same
   result, provided the model factory takes its randomness from the generator it
   is given. Different BLAS libraries may differ in the last bits.
-- **Prediction is read-only in effect:** `RetrainLearner` trains its
+- **Prediction is read-only in effect** (not with `warm_start`): `RetrainLearner` trains its
   classifier on demand, and the result does not depend on how often you predict.

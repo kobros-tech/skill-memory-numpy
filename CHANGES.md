@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Added `RetrainLearner(warm_start=True)`, `--warm-start` and the workflow method
+  `per_chunk_warm`. Off by default; default results are unchanged.
+
 ## 0.6.0
 
 The skill subsystem is removed. It never took part in predictions, and on

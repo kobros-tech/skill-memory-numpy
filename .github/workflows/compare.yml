@@ -15,7 +15,8 @@ env:
   BENCHMARK: split_cifar100
   SEEDS: "[0,1,2,3,4]"
   # "er", "per_chunk" (retrain on everything kept, unbounded) or "total"
-  # (retrain on a memory of ER's size)
+  # (retrain on a memory of ER's size). "per_chunk_warm" is "per_chunk" with a
+  # warm start and 1 epoch.
   METHODS: '["er","per_chunk"]'
   MEMORY: "2000"
   # "val" for tuning, "test" for the final comparison
@@ -83,6 +84,8 @@ jobs:
               args=(--method retrain --retention total --lr "$RETRAIN_LR") ;;
             per_chunk)
               args=(--method retrain --retention per_chunk --lr "$RETRAIN_LR") ;;
+            per_chunk_warm)
+              args=(--method retrain --retention per_chunk --warm-start --epochs 1 --lr "$RETRAIN_LR") ;;
             *) echo "unknown method $METHOD"; exit 1 ;;
           esac
           python -m skill_memory "${args[@]}" --benchmark "$BENCHMARK" \

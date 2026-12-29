@@ -34,7 +34,11 @@ def _run(a, bm, factory, label, seed, out):
         learner = ERLearner(factory, **common)
     else:
         learner = RetrainLearner(
-            factory, retention=a.retention, per_class=a.per_class, **common
+            factory,
+            retention=a.retention,
+            per_class=a.per_class,
+            warm_start=a.warm_start,
+            **common,
         )
     print(f"== {label} on {a.benchmark}, seed {seed}, lr {a.lr}, epochs {a.epochs}")
     path = out / f"run_{a.benchmark}_{label}_seed{seed}.csv"
@@ -76,6 +80,11 @@ def main(argv=None):
     p.add_argument("--memory", type=int, default=2000, help="size for ER / total")
     p.add_argument("--lr", type=float, default=0.1, help="SGD learning rate")
     p.add_argument(
+        "--warm-start",
+        action="store_true",
+        help="retrain: continue from the previous classifier",
+    )
+    p.add_argument(
         "--epochs",
         type=int,
         default=3,
@@ -106,6 +115,8 @@ def main(argv=None):
     else:
         budget = a.memory if a.retention == "total" else a.per_class
         label = f"retrain-{a.retention}-{budget}"
+        if a.warm_start:
+            label += "-warm"
     # changed settings and validation runs get their own name, so they never mix
     if a.lr != p.get_default("lr"):
         label += f"-lr{a.lr:g}"

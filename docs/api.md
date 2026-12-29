@@ -14,6 +14,11 @@ Everything listed here is importable from `skill_memory`.
 | `augment`    | `None`    | `(x, rng) -> inputs`, for training  |
 | `preprocess` | `None`    | `x -> inputs`, for prediction       |
 | `seed`       | `0`       | `None` for fresh randomness         |
+| `warm_start` | `False`   | continue from the last classifier   |
+
+With `warm_start=True` each training starts from the previous classifier's state,
+so `epochs=1` can replace several. Every training adds to the last one: predicting
+between chunks then changes later results.
 
 `augment` requires `preprocess`. Without `augment`, `preprocess` is also used for
 training.

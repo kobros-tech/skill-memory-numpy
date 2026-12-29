@@ -99,6 +99,9 @@ class RetrainLearner(_Rehearsal):
         augment: ``(x, rng) -> model inputs``, used for training.
         preprocess: ``x -> model inputs``, used for prediction. Required with
             ``augment``; used for training too when there is no ``augment``.
+        warm_start: start each training from the previous classifier's state
+            instead of a fresh one, usually with fewer ``epochs``. The result
+            then depends on when earlier trainings happened.
     """
 
     def __init__(
@@ -113,8 +116,11 @@ class RetrainLearner(_Rehearsal):
         augment: Augment | None = None,
         preprocess: Preprocess | None = None,
         seed: int | None = 0,
+        warm_start: bool = False,
     ):
         super().__init__(augment, preprocess)
+        self.warm_start = bool(warm_start)
+        self._trained: Model | None = None  # last classifier, for warm_start
         self.epochs = positive_int("epochs", epochs)
         self.batch_size = positive_int("batch_size", batch_size)
         self.model_factory = model_factory
@@ -151,10 +157,11 @@ class RetrainLearner(_Rehearsal):
     # -- inference ----------------------------------------------------------
 
     def consolidate(self) -> RetrainLearner:
-        """Train a fresh classifier on the sample memory, if it has changed.
+        """Train a classifier on the sample memory, if it has changed.
 
-        The result depends only on the seed, the memory and ``samples_seen``,
-        not on how often ``predict`` was called earlier.
+        By default the result depends only on the seed, the memory and
+        ``samples_seen``, not on how often ``predict`` was called earlier. With
+        ``warm_start`` it also depends on the earlier trainings.
         """
         if not self.seen_classes:
             raise RuntimeError("nothing learned yet")
@@ -163,12 +170,17 @@ class RetrainLearner(_Rehearsal):
         rng = np.random.default_rng([self._fit_seed, self.samples_seen])
         x, y = self.memory.arrays()
         model = self.model_factory(rng)
+        if self.warm_start and self._trained is not None:
+            # a new object, so a failed training leaves the previous one intact
+            model.set_state(self._trained.get_state())
         for _ in range(self.epochs):
             order = rng.permutation(len(y))
             for i in range(0, len(y), self.batch_size):
                 pick = order[i : i + self.batch_size]
                 model.learn(self._train_inputs(x[pick], rng), y[pick])
         self.model = model
+        if self.warm_start:
+            self._trained = model
         return self
 
     def _classifier(self) -> Model:

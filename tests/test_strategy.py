@@ -154,3 +154,36 @@ def test_failed_retraining_can_be_retried(monkeypatch):
     assert learner.model is None
     monkeypatch.setattr(Failing, "fail", False)
     assert learner.predict(chunk(0)[0]).tolist() == [0, 0, 0, 0]
+
+
+def two_experiences(**settings):
+    learner = RetrainLearner(lambda rng: NearestMean(), epochs=1, **settings)
+    learner.learn_chunk(*chunk(0))
+    learner.consolidate()
+    first = learner.model
+    learner.learn_chunk(*chunk(1))
+    learner.consolidate()
+    return learner, first
+
+
+def test_warm_start_continues_from_the_previous_classifier():
+    cold, _ = two_experiences()
+    warm, first = two_experiences(warm_start=True)
+    # NearestMean counts every sample it has learned from
+    assert cold.model.counts.tolist() == [4, 4, 0, 0]
+    assert warm.model.counts.tolist() == [8, 4, 0, 0]
+    assert warm.model is not first and first.counts.tolist() == [4, 0, 0, 0]
+    warm.predict(chunk(0)[0])
+    assert warm.model.counts.tolist() == [8, 4, 0, 0]  # nothing new, no training
+
+
+def test_warm_start_keeps_the_previous_classifier_on_failure(monkeypatch):
+    learner = RetrainLearner(lambda rng: Failing(), warm_start=True, epochs=1)
+    learner.learn_chunk(*chunk(0))
+    learner.consolidate()
+    learner.learn_chunk(*chunk(1))
+    monkeypatch.setattr(Failing, "fail", True)
+    with pytest.raises(ArithmeticError):
+        learner.consolidate()
+    monkeypatch.setattr(Failing, "fail", False)
+    assert learner.consolidate().model.counts.tolist() == [8, 4, 0, 0]
