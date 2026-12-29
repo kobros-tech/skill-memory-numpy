@@ -2,41 +2,29 @@
 
 Everything listed here is importable from `skill_memory`.
 
-## `SkillMemoryLearner(model_factory, **settings)`
+## `RetrainLearner(model_factory, **settings)`
 
-| Setting                 | Default   | Meaning                                  |
-| ----------------------- | --------- | ---------------------------------------- |
-| `skill_model_factory`   | `None`    | separate factory for skill models        |
-| `retention`             | `"total"` | `total`, `per_class` or `per_chunk`      |
-| `total`                 | `2000`    | budget for `total`                       |
-| `per_class`             | `20`      | budget for `per_class` and `per_chunk`   |
-| `use_skills`            | `True`    | keep skills; no effect on predictions    |
-| `max_skills`            | `200`     | skill store capacity                     |
-| `skill_epochs`          | `1`       | passes over a chunk when training skills |
-| `reuse_is_mutable`      | `True`    | train a skill when it is reused          |
-| `forgetting_margin`     | `0.05`    | required old accuracy above chance (0)   |
-| `score_floor`           | `0.9`     | minimum new-class score, or `None`       |
-| `probe_size`            | `320`     | samples per probe                        |
-| `max_safety_candidates` | `5`       | skills checked on old data, `None` = all |
-| `epochs`, `batch_size`  | `3`, `10` | classifier training                      |
-| `augment`               | `None`    | `(x, rng) -> inputs`, for training       |
-| `preprocess`            | `None`    | `x -> inputs`, for prediction            |
-| `seed`                  | `0`       | `None` for fresh randomness              |
+| Setting      | Default   | Meaning                             |
+| ------------ | --------- | ----------------------------------- |
+| `retention`  | `"total"` | `total`, `per_class` or `per_chunk` |
+| `total`      | `2000`    | budget for `total`                  |
+| `per_class`  | `20`      | budget for `per_class`, `per_chunk` |
+| `epochs`     | `3`       | classifier training epochs          |
+| `batch_size` | `10`      | classifier training batch           |
+| `augment`    | `None`    | `(x, rng) -> inputs`, for training  |
+| `preprocess` | `None`    | `x -> inputs`, for prediction       |
+| `seed`       | `0`       | `None` for fresh randomness         |
+| `warm_start` | `False`   | continue from the last classifier   |
+
+With `warm_start=True` each training starts from the previous classifier's state,
+so `epochs=1` can replace several. Every training adds to the last one: predicting
+between chunks then changes later results.
 
 `augment` requires `preprocess`. Without `augment`, `preprocess` is also used for
 training.
 
-Attributes: `skills` (`SkillMemory`), `memory` (`SampleMemory`), `decisions`
-(list of `(class_id, "reuse" or "scratch", skill)`), `model` (the classifier,
-`None` when out of date).
-
-To retrieve a skill:
-
-```python
-skill = learner.skills.class_to_skill[class_id]
-model = factory(np.random.default_rng(0))
-model.set_state(learner.skills.get(skill))
-```
+Attributes: `memory` (`SampleMemory`) and `model` (the classifier, `None` when
+out of date).
 
 ## `ERLearner(model_factory, **settings)`
 
@@ -48,10 +36,10 @@ samples per update), `augment`, `preprocess`, `seed=0`.
 | Method              | Behaviour                                       |
 | ------------------- | ----------------------------------------------- |
 | `learn_chunk(x, y)` | learn one batch of raw samples                  |
-| `end_experience()`  | task boundary; ignored by ER                    |
+| `end_experience()`  | task boundary; ignored by both strategies       |
 | `consolidate()`     | train the classifier if needed; no-op for ER    |
 | `predict(x)`        | class ids, among classes seen so far            |
-| `stats()`           | `samples_seen`, `samples_retained`, `skills`    |
+| `stats()`           | `samples_seen`, `samples_retained`              |
 
 ## Errors
 
@@ -59,7 +47,7 @@ samples per update), `augment`, `preprocess`, `seed=0`.
 | --------------- | -------------------------------------------------- |
 | `ValueError`    | bad settings, data, labels, shapes or model output |
 | `RuntimeError`  | predicting before anything was learned             |
-| `CapacityError` | `max_skills` or `total` is too small               |
+| `CapacityError` | `total` is too small for the classes seen          |
 
 `CapacityError` is a subclass of `RuntimeError`.
 

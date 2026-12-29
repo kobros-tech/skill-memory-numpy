@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Mohamed Alkobrosli
 # SPDX-License-Identifier: MIT
 
-"""The strategies: Skill Memory and an experience-replay (ER) baseline.
+"""The strategies: rehearse-and-retrain, and an experience-replay (ER) baseline.
 
 Both own their memory and learning policy, and reach models only through
 ``skill_memory.interface``. Inputs are raw samples everywhere: ``augment`` and
@@ -11,14 +11,11 @@ Both own their memory and learning policy, and reach models only through
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import numpy as np
 
-from .decision import find_best_skill
-from .errors import CapacityError
 from .interface import Model, ModelFactory, copy_state, scores
-from .memory import SampleMemory, SkillMemory, positive_int
+from .memory import SampleMemory, positive_int
 
 Augment = Callable[[np.ndarray, np.random.Generator], np.ndarray]
 Preprocess = Callable[[np.ndarray], np.ndarray]
@@ -73,6 +70,9 @@ class _Rehearsal:
     def _classifier(self) -> Model:
         raise NotImplementedError
 
+    def end_experience(self) -> None:
+        """Neither strategy uses task boundaries."""
+
     def predict(self, x) -> np.ndarray:
         """Class ids for raw inputs, chosen among the classes seen so far."""
         if not self.seen_classes:
@@ -86,213 +86,82 @@ class _Rehearsal:
         return seen[scores(model, inputs)[:, seen].argmax(1)]
 
 
-class SkillMemoryLearner(_Rehearsal):
-    """Skill Memory with a separately retrained classifier.
+class RetrainLearner(_Rehearsal):
+    """Keep a rehearsal memory, and retrain a fresh classifier from it.
 
-    Two independent parts:
-
-    * skills: one model state per class, or per REUSE group. Each new class is
-      either assigned to an existing skill or trained from the initial state.
-      Skills do NOT take part in ``predict``.
-    * classifier: a fresh model trained from scratch on the sample memory when a
-      prediction is needed. It produces every prediction.
-
-    ``use_skills=False`` drops the first part. Predictions are bit-identical.
+    Nothing is learned online: each prediction after new data comes from a model
+    trained from scratch on the sample memory.
 
     Args:
-        model_factory: ``rng -> Model``, used for the classifier.
-        skill_model_factory: ``rng -> Model`` for skills, if they need other
-            settings (such as a learning rate). Defaults to ``model_factory``.
+        model_factory: ``rng -> Model``.
         retention, per_class, total: see ``SampleMemory``.
+        epochs, batch_size: classifier training.
         augment: ``(x, rng) -> model inputs``, used for training.
         preprocess: ``x -> model inputs``, used for prediction. Required with
             ``augment``; used for training too when there is no ``augment``.
+        warm_start: start each training from the previous classifier's state
+            instead of a fresh one, usually with fewer ``epochs``. The result
+            then depends on when earlier trainings happened.
     """
 
     def __init__(
         self,
         model_factory: ModelFactory,
         *,
-        skill_model_factory: ModelFactory | None = None,
         retention: str = "total",
         per_class: int = 20,
         total: int = 2000,
-        use_skills: bool = True,
-        max_skills: int = 200,
-        skill_epochs: int = 1,
-        forgetting_margin: float = 0.05,
-        score_floor: float | None = 0.9,
-        probe_size: int = 320,
-        max_safety_candidates: int | None = 5,
-        reuse_is_mutable: bool = True,
         epochs: int = 3,
         batch_size: int = 10,
         augment: Augment | None = None,
         preprocess: Preprocess | None = None,
         seed: int | None = 0,
+        warm_start: bool = False,
     ):
         super().__init__(augment, preprocess)
+        self.warm_start = bool(warm_start)
+        self._trained: Model | None = None  # last classifier, for warm_start
         self.epochs = positive_int("epochs", epochs)
         self.batch_size = positive_int("batch_size", batch_size)
-        self.skill_epochs = positive_int("skill_epochs", skill_epochs)
-        self.probe_size = positive_int("probe_size", probe_size)
-        if max_safety_candidates is not None:
-            positive_int("max_safety_candidates", max_safety_candidates)
-        if not 0 <= forgetting_margin <= 1:
-            raise ValueError("forgetting_margin must be in [0, 1]")
-        if score_floor is not None and not 0 <= score_floor <= 1:
-            raise ValueError("score_floor must be in [0, 1] or None")
-        self.max_candidates = max_safety_candidates
-        self.margin, self.floor = forgetting_margin, score_floor
-        self.mutable = reuse_is_mutable
-        self.use_skills = use_skills
         self.model_factory = model_factory
 
-        # Separate random streams: skill work can never change the classifier.
-        skill, fit, init = np.random.SeedSequence(seed).spawn(3)
-        self.skill_rng = np.random.default_rng(skill)
+        # The first stream is unused. Keeping three keeps 0.5.0's classifiers.
+        _, fit, init = np.random.SeedSequence(seed).spawn(3)
         self._fit_seed = int(np.random.default_rng(fit).integers(2**63))
-        init_seed = int(np.random.default_rng(init).integers(2**31))
-
         self.memory = SampleMemory(retention, per_class, total, seed)
-        self.skills = SkillMemory(max_skills)
-        self.completed_classes: set[int] = set()
-        self.current_classes: set[int] = set()
-        self.decisions: list[tuple[int, str, int]] = []
         self.model: Model | None = None
-
-        factory = skill_model_factory or model_factory
-        self._worker = factory(np.random.default_rng(init_seed))
-        self.num_classes = self._worker.num_classes
-        self._initial_state = copy_state(self._worker.get_state())
+        self.num_classes = model_factory(np.random.default_rng(init)).num_classes
 
     # -- training -----------------------------------------------------------
 
     def learn_chunk(self, x, y) -> None:
-        """Consume one online mini-batch of raw samples.
+        """Store one mini-batch of raw samples.
 
         All or nothing: if this raises, the learner is left as it was.
         """
         x, y = self._check_batch(x, y)
         classes = [int(c) for c in np.unique(y)]
         self.memory.check_room(set(classes))
-        saved = (
-            self.memory.snapshot(),
-            self.skills.snapshot(),
-            self.skill_rng.bit_generator.state,
-            len(self.decisions),
-        )
+        saved = self.memory.snapshot()
         try:
             for c in classes:
-                xc = x[y == c]
-                if self.use_skills:
-                    self._skill_step(c, xc)
-                self.memory.add(xc, c)
+                self.memory.add(x[y == c], c)
         except BaseException:
-            memory, skills, rng_state, n_decisions = saved
-            self.memory.restore(memory)
-            self.skills.restore(skills)
-            self.skill_rng.bit_generator.state = rng_state
-            del self.decisions[n_decisions:]
+            self.memory.restore(saved)
             raise
         self.sample_shape = x.shape[1:]
         self.samples_seen += len(y)
         self.seen_classes.update(classes)
-        self.current_classes.update(classes)
         self.model = None
-
-    def end_experience(self) -> None:
-        """Mark a task boundary: classes seen so far become eligible for reuse."""
-        self.completed_classes |= self.current_classes
-        self.current_classes = set()
-
-    def _train_skill(self, xc: np.ndarray, c: int) -> None:
-        for _ in range(self.skill_epochs):
-            order = self.skill_rng.permutation(len(xc))
-            batch = self._train_inputs(xc[order], self.skill_rng)
-            for i in range(0, len(batch), 64):
-                part = batch[i : i + 64]
-                self._worker.learn(part, np.full(len(part), c))
-
-    def _skill_step(self, c: int, xc: np.ndarray) -> None:
-        skill = self.skills.class_to_skill.get(c)
-        if skill is None:
-            best = find_best_skill(self._probe(c, xc), self.margin, self.floor)
-            skill = None if best is None else best["skill"]
-            decision = "scratch" if best is None else "reuse"
-        else:
-            decision = "reuse"
-        if skill is None and len(self.skills) >= self.skills.max_skills:
-            raise CapacityError(
-                f"class {c} needs a new skill but all {self.skills.max_skills} are used"
-            )
-        if skill is not None and not self.mutable:  # keep the snapshot as it is
-            self.skills.assign(skill, c)
-            self.decisions.append((c, decision, skill))
-            return
-        self._worker.set_state(
-            copy_state(self._initial_state) if skill is None else self.skills.get(skill)
-        )
-        self._train_skill(xc, c)
-        if skill is None:
-            skill = self.skills.add(self._worker.get_state(), c)
-        else:
-            self.skills.assign(skill, c)
-            self.skills.update(skill, self._worker.get_state())
-        self.decisions.append((c, decision, skill))
-
-    def _score(self, x: np.ndarray, c: int) -> tuple[float, float]:
-        """Geometric mean probability of class ``c``, and top-1 accuracy."""
-        logits = scores(self._worker, x)
-        z = logits - logits.max(1, keepdims=True)
-        logp = z[:, c] - np.log(np.exp(z).sum(1))
-        accuracy = np.float32((logits.argmax(1) == c).sum()) / np.float32(len(x))
-        return float(np.exp(logp.mean())), float(accuracy)
-
-    def _probe(self, c: int, xc: np.ndarray) -> list[dict]:
-        """New-class fit for every skill, then old-class safety for the best few.
-
-        ``chance`` is 0 because models score all ``num_classes`` outputs.
-        """
-        if not len(self.skills):
-            return []
-        new_x = self._train_inputs(xc[: self.probe_size], self.skill_rng)
-        candidates: list[dict[str, Any]] = []
-        for skill in range(len(self.skills)):
-            self._worker.set_state(self.skills.get(skill))
-            score, accuracy = self._score(new_x, c)
-            candidates.append(
-                {
-                    "skill": skill,
-                    "new_score": score,
-                    "new_accuracy": accuracy,
-                    "chance": 0.0,
-                }
-            )
-        candidates.sort(key=lambda r: (r["new_score"], r["new_accuracy"]), reverse=True)
-        results = []
-        for r in candidates[: self.max_candidates]:  # None checks every skill
-            old = sorted(self.skills.classes[r["skill"]])
-            if not all(o in self.completed_classes for o in old):
-                continue
-            self._worker.set_state(self.skills.get(r["skill"]))
-            accuracies = []
-            for o in old:  # old data comes from the sample memory only
-                stored = self.memory.items[o]
-                pick = self.skill_rng.permutation(len(stored))[: self.probe_size]
-                old_x = np.stack([stored[i] for i in pick])
-                inputs = self._train_inputs(old_x, self.skill_rng)
-                accuracies.append(self._score(inputs, o)[1])
-            results.append({**r, "old_accuracy": min(accuracies)})
-        return results
 
     # -- inference ----------------------------------------------------------
 
-    def consolidate(self) -> SkillMemoryLearner:
-        """Train a fresh classifier on the sample memory, if it has changed.
+    def consolidate(self) -> RetrainLearner:
+        """Train a classifier on the sample memory, if it has changed.
 
-        The result depends only on the seed, the memory and ``samples_seen``,
-        not on how often ``predict`` was called earlier.
+        By default the result depends only on the seed, the memory and
+        ``samples_seen``, not on how often ``predict`` was called earlier. With
+        ``warm_start`` it also depends on the earlier trainings.
         """
         if not self.seen_classes:
             raise RuntimeError("nothing learned yet")
@@ -301,14 +170,17 @@ class SkillMemoryLearner(_Rehearsal):
         rng = np.random.default_rng([self._fit_seed, self.samples_seen])
         x, y = self.memory.arrays()
         model = self.model_factory(rng)
-        if model.num_classes != self.num_classes:
-            raise ValueError("classifier and skill models disagree on num_classes")
+        if self.warm_start and self._trained is not None:
+            # a new object, so a failed training leaves the previous one intact
+            model.set_state(self._trained.get_state())
         for _ in range(self.epochs):
             order = rng.permutation(len(y))
             for i in range(0, len(y), self.batch_size):
                 pick = order[i : i + self.batch_size]
                 model.learn(self._train_inputs(x[pick], rng), y[pick])
         self.model = model
+        if self.warm_start:
+            self._trained = model
         return self
 
     def _classifier(self) -> Model:
@@ -320,7 +192,6 @@ class SkillMemoryLearner(_Rehearsal):
         return {
             "samples_seen": self.samples_seen,
             "samples_retained": len(self.memory),
-            "skills": len(self.skills),
         }
 
 
@@ -382,9 +253,6 @@ class ERLearner(_Rehearsal):
         self.samples_seen += len(y)
         self.seen_classes.update(classes)
 
-    def end_experience(self) -> None:
-        """ER does not use task boundaries."""
-
     def consolidate(self) -> ERLearner:
         return self
 
@@ -395,5 +263,4 @@ class ERLearner(_Rehearsal):
         return {
             "samples_seen": self.samples_seen,
             "samples_retained": len(self.memory),
-            "skills": 0,
         }

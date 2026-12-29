@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from skill_memory import CapacityError
-from skill_memory.memory import SampleMemory, SkillMemory
+from skill_memory.memory import SampleMemory
 
 
 def filled(retention, **kwargs):
@@ -79,31 +79,3 @@ def test_empty_memory():
 def test_invalid_settings(kwargs):
     with pytest.raises(ValueError):
         SampleMemory(**kwargs)
-
-
-def test_skill_store_lifecycle():
-    skills, state = SkillMemory(max_skills=1), {"w": np.zeros(2)}
-    assert skills.add(state, 3) == 0
-    state["w"] += 1
-    assert not skills.get(0)["w"].any()  # stored as a copy
-    skills.get(0)["w"][:] = 5
-    assert not skills.get(0)["w"].any()  # and returned as one
-    skills.assign(0, 5)
-    skills.update(0, {"w": np.ones(2)})
-    assert skills.classes[0] == {3, 5} and skills.get(0)["w"].all()
-    with pytest.raises(CapacityError):
-        skills.add(state, 4)
-    assert len(skills) == 1 and 4 not in skills.class_to_skill
-    with pytest.raises(ValueError):
-        SkillMemory(0)
-
-
-def test_class_cannot_move_between_skills():
-    skills = SkillMemory()
-    skills.add({}, 0)
-    skills.add({}, 1)
-    with pytest.raises(RuntimeError):
-        skills.assign(1, 0)
-    with pytest.raises(RuntimeError):
-        skills.add({}, 0)
-    assert len(skills) == 2

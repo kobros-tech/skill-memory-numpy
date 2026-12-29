@@ -5,7 +5,7 @@ name: Compare
 on:
   push:
     branches:
-      - main
+      - perf/prune-skill-probe
 
 permissions:
   contents: read
@@ -14,15 +14,17 @@ permissions:
 env:
   BENCHMARK: split_cifar100
   SEEDS: "[0,1,2,3,4]"
-  # "er", "per_chunk_no_skills" or "total" (Skill Memory at ER's memory size)
-  METHODS: '["er","per_chunk_no_skills"]'
+  # "er", "per_chunk" (retrain on everything kept, unbounded) or "total"
+  # (retrain on a memory of ER's size). "per_chunk_warm" is "per_chunk" with a
+  # warm start and 1 epoch.
+  METHODS: '["er","per_chunk"]'
   MEMORY: "2000"
   # "val" for tuning, "test" for the final comparison
   SPLIT: test
   # Learning rates of the v0.4.1 runs, set here so that package defaults cannot
   # change them.
   ER_LR: "0.1"
-  SKILL_MEMORY_LR: "0.0598728574654861"
+  RETRAIN_LR: "0.0598728574654861"
 
 jobs:
   prepare:
@@ -79,10 +81,11 @@ jobs:
             er)
               args=(--method er --lr "$ER_LR") ;;
             total)
-              args=(--method skill_memory --retention total --lr "$SKILL_MEMORY_LR") ;;
-            # skills never change predictions, so skipping them saves time
-            per_chunk_no_skills)
-              args=(--method skill_memory --retention per_chunk --no-skills --lr "$SKILL_MEMORY_LR") ;;
+              args=(--method retrain --retention total --lr "$RETRAIN_LR") ;;
+            per_chunk)
+              args=(--method retrain --retention per_chunk --lr "$RETRAIN_LR") ;;
+            per_chunk_warm)
+              args=(--method retrain --retention per_chunk --warm-start --epochs 1 --lr "$RETRAIN_LR") ;;
             *) echo "unknown method $METHOD"; exit 1 ;;
           esac
           python -m skill_memory "${args[@]}" --benchmark "$BENCHMARK" \

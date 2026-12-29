@@ -1,23 +1,17 @@
 # skill-memory
 
-Continual learning in plain NumPy. The package provides the Skill Memory
-strategy and an experience-replay (ER) baseline, both of which work with any
-model that implements a five-member interface.
+Rehearsal-based continual learning in plain NumPy. The package provides two
+strategies that work with any model implementing a five-member interface:
+
+- **`RetrainLearner`** keeps a memory of past samples and trains a fresh
+  classifier from it when a prediction is needed.
+- **`ERLearner`** is an experience-replay baseline that learns online.
 
 The only runtime dependency is NumPy. Python 3.10 to 3.13.
 
-## Read this first: what skills do
-
-Skill Memory keeps two things:
-
-- **Skills:** a stored model state per class or group of classes, with a rule
-  that decides whether a new class reuses a skill or starts a new one.
-- **A classifier:** a fresh model trained on a rehearsal memory.
-
-**Every prediction comes from the classifier. Skills do not affect predictions.**
-With `use_skills=False` the classifier is bit-identical and training is cheaper.
-Keep skills on if you want the REUSE/SCRATCH decisions or the stored states;
-turn them off if you only need predictions.
+**On CIFAR-100 with 2,000 stored samples and the settings below, ER is far more
+accurate than retraining.** See [CIFAR-100 results](#cifar-100-results) before
+choosing a strategy.
 
 ## Install
 
@@ -33,13 +27,13 @@ pip install ".[images]"    # adds Pillow, for TinyImageNet
 
 ```python
 import numpy as np
-from skill_memory import MLP, SkillMemoryLearner
+from skill_memory import MLP, RetrainLearner
 
 rng = np.random.default_rng(0)
 x = rng.normal(size=(200, 16))
 y = (x[:, 0] > 0).astype(int)
 
-learner = SkillMemoryLearner(
+learner = RetrainLearner(
     lambda rng: MLP(16, num_classes=2, lr=0.05, rng=rng), total=100, seed=0
 )
 for start in range(0, len(y), 10):
@@ -54,10 +48,10 @@ A model needs `num_classes`, `learn`, `logits`, `get_state` and `set_state`.
 There is no base class to inherit.
 
 ```python
-from skill_memory import SkillMemoryLearner, check_model
+from skill_memory import RetrainLearner, check_model
 
 check_model(my_factory, x_sample, y_sample)  # raises if the contract is broken
-learner = SkillMemoryLearner(my_factory)  # my_factory(rng) -> model
+learner = RetrainLearner(my_factory)  # my_factory(rng) -> model
 ```
 
 Two complete examples run the same strategy with different models:
@@ -86,26 +80,35 @@ method on every seed in parallel and uploads one artifact,
 `summary.md`. It fails if a run does not finish. It runs automatically on pushes to
 `main`, not for pull requests.
 
-It runs CIFAR-100, seeds 0 to 4, and the methods `er` and
-`per_chunk_no_skills`. To change this, edit `env` at the top of the workflow:
-`total` compares Skill Memory with ER at equal memory, and `SPLIT: val` is for
-tuning.
+It runs CIFAR-100, seeds 0 to 4, and the methods `er` and `per_chunk`. To change
+this, edit `env` at the top of the workflow: `total` retrains on a memory of ER's
+size, and `SPLIT: val` is for tuning.
 
 To plot an artifact, run `pip install ".[analysis]"`, install Jupyter, and open
 [`notebooks/analyze_comparison.ipynb`](notebooks/analyze_comparison.ipynb).
 
-## Historical CIFAR-100 results (v0.4.1)
+## CIFAR-100 results
 
-Measured with v0.4.1 over 5 seeds. **The current version has not reproduced them
-yet**, and its defaults and learning behavior differ (see
-[CHANGES.md](CHANGES.md)).
+20 tasks, `SlimResNet18`, 3 epochs, measured with the 0.5.0 code. The classifier
+and ER code paths are unchanged since.
 
-| method                | samples retained | accuracy       | forgetting     |
-| --------------------- | ---------------- | -------------- | -------------- |
-| `per_chunk_no_skills` | 47,500           | 33.06 ± 1.08 % | 11.11 ± 1.72 % |
-| ER                    | 2,000            | 28.44 ± 2.55 % | 37.73 ± 1.86 % |
+Five seeds, unequal memory:
 
-This is **not** an equal-memory comparison, and no skills took part in it.
+| method      | samples retained | accuracy       | forgetting     |
+| ----------- | ---------------- | -------------- | -------------- |
+| `per_chunk` | 47,500           | 32.89 ± 0.88 % | 10.80 ± 1.59 % |
+| ER          | 2,000            | 29.17 ± 1.96 % | 31.04 ± 1.69 % |
+
+One seed (0), equal memory:
+
+| method  | samples retained | accuracy | forgetting |
+| ------- | ---------------- | -------- | ---------- |
+| `total` | 2,000            | 4.49 %   | 15.48 %    |
+| ER      | 2,000            | 28.57 %  | 31.75 %    |
+
+`per_chunk` keeps every training sample, so it retrains on everything seen so
+far. Read it as a reference, not as a bounded-memory method. The low forgetting
+of `total` goes with very low accuracy.
 
 ## Documentation
 

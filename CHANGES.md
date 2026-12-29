@@ -1,5 +1,29 @@
 # Changes
 
+## Unreleased
+
+- Added `RetrainLearner(warm_start=True)`, `--warm-start` and the workflow method
+  `per_chunk_warm`. Off by default; default results are unchanged.
+
+## 0.6.0
+
+The skill subsystem is removed. It never took part in predictions, and on
+CIFAR-100 (one seed) it reused no skill in 100 new-class decisions: no stored
+skill classified any sample of a new class correctly. It took 423 s of a 1,514 s
+run and held 445 MB of model states.
+
+Classifier and ER results are unchanged.
+
+| 0.5                                          | 0.6                          |
+| -------------------------------------------- | ---------------------------- |
+| `SkillMemoryLearner(..., use_skills=False)`  | `RetrainLearner(...)`        |
+| CLI `--method skill_memory --no-skills`      | CLI `--method retrain`       |
+| method label `skill_memory-…-noskills`       | method label `retrain-…`     |
+| workflow method `per_chunk_no_skills`        | workflow method `per_chunk`  |
+
+Also removed: `SkillMemory`, `decisions`, the REUSE/SCRATCH rule, all skill
+settings and `skills` in `stats()`.
+
 ## 0.5.0
 
 A standalone release with an explicit strategy/model interface. It breaks
